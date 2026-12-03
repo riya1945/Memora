@@ -243,9 +243,6 @@ Rules:
 
     match_count = file_content.count(old_text)
 
-    print("GENERATED OLD TEXT:", repr(old_text))
-    print("MATCH COUNT:", match_count)
-    print("ACTUAL FILE CONTENT:", repr(file_content))
 
     if match_count != 1:
         return {"error": "The old_text must match exactly once in the file."}
