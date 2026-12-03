@@ -29,15 +29,21 @@ def get_experiment(experiment_id: int):
 
 
 @tool
-def search_memory(query: str,category:str |None=None,k:int=5):
-    """Search memory for relevant information.
-    category: optional topic tag such as 'fitness'. Only use it if you got
-    the tag from list_categories. Leave it empty to search all memories.
+def search_memory(query: str, category: str | None = None, k: int = 5):
+    """Search stored memories for information relevant to the user's question.
 
-    The 'codebase' category contains summaries of the project's source files. Use category='codebase' for questions about code, such as which file does what."""
-    results = service.retriever.search(query,category=category,k=k)
+    Use for recalling saved information and answering questions about the project.
+    For codebase questions, use category='codebase'.
+    For general memories, leave category unset.
+    Do not use to read the current contents of a source file.
+    """
+
+    k = max(1, min(int(k), 10))
+
+    results = service.retriever.search(query, category=category, k=k)
+
     if category and not results:
-        results=service.retriever.search(query,k=k)
+        results = service.retriever.search(query, k=k)
 
     return [
         {
@@ -51,12 +57,14 @@ def search_memory(query: str,category:str |None=None,k:int=5):
 
 @tool
 def list_categories():
-    """List the topic tags that exist in memory, e.g. before filtering a search by category."""
+    """List available memory categories.
+Use only when you need to discover a category before filtering a memory search."""
     return service.store.list_categories()
 
 @tool
 def save_memory(content: str):
-    """Save a new piece of information to memory."""
+    """Save durable information explicitly shared by the user.
+Do not save temporary details or information that is already stored."""
     memory = service.save_memory(
         content,
         importance=0.9,
@@ -111,7 +119,12 @@ def propose_edit(
     new_text: str,
     config: RunnableConfig
 ):
-    """Propose a targeted code replacement. Never apply changes directly."""
+    """Create a proposed code edit using an exact text replacement.
+
+You MUST call read_project_file on user_path first to inspect the exact code before calling this tool.
+Use only when the user requests a code change.
+Provide the file path, exact existing text copied verbatim from the file, and replacement text.
+Never apply the edit directly. The user must approve the proposal."""
 
     configurable = config.get("configurable", {})
     project_root = configurable.get("project_root")
@@ -144,10 +157,25 @@ def propose_edit(
 
     if not old_text:
         return {"error": "old_text cannot be empty."}
+    match_count = old_content.count(old_text)
+    print("EDIT PATH:", user_path)
+    print("OLD TEXT:", repr(old_text))
+    print("MATCH COUNT:", match_count)
 
-    if old_content.count(old_text) != 1:
+    if match_count == 0:
         return {
-            "error": "The old text must occur exactly once in the file."
+            "error": (
+                f"old_text was not found in '{user_path}'. "
+                "Do not guess the code. Call read_project_file first to copy the exact existing text."
+            )
+        }
+
+    if match_count > 1:
+        return {
+            "error": (
+                f"old_text matched {match_count} times in '{user_path}'. "
+                "Include more surrounding lines so it matches uniquely."
+            )
         }
 
     new_content = old_content.replace(old_text, new_text, 1)
