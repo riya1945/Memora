@@ -3,6 +3,7 @@ from memora.tools.tools import service
 from pathlib import Path
 import ast
 import sys
+import re
 import difflib
 import subprocess
 from dotenv import load_dotenv
@@ -157,6 +158,7 @@ def safe_path(root:str,user_path:str)->Path:
         raise ValueError("Path is blocked")
 
     return target
+
 def read_complete_file(root: str, user_path: str) -> str:
     target = safe_path(root, user_path)   # raises ValueError if outside or blocked
 
@@ -316,5 +318,136 @@ def open_vscode(root:str,user_path:str):
         
     return f"Opened {user_path} in VScode"
 
+def search_project_code(root: str, query: str, max_results: int = 8):
+    if not isinstance(query, str) or not query.strip():
+        return "The query should not be empty."
 
+    if not isinstance(max_results, int) or isinstance(max_results, bool) or max_results <= 0:
+        return "max_results must be a positive integer."
+    function_names=re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b",query)
+    stop_words = {
+        "where", "is", "the", "in", "how", "does", "a", "an",
+        "to", "of", "for", "find", "search", "project", "explain",
+        "relevant", "code", "file", "files", "modify", "anything",
+        "please", "show", "tell", "don't", "do", "not", "and",
+        "this", "that", "actual", "implementation", "initialized"
+    }
+    functions = [func.lower() for func in function_names if func.lower() not in stop_words]
     
+
+    terms = [
+        word.strip(".,?!:;()[]{}\"'")
+        for word in query.lower().split()
+    ]
+    terms = [word for word in terms if word and word not in stop_words]
+    related_terms = {
+    "database": ["supabase", "postgres", "postgresql", "db"],
+    "connection": ["client", "connect", "create_client"],
+    "initialized": ["initialize", "initialization", "setup"],
+}
+
+    for term in terms.copy():
+        terms.extend(related_terms.get(term, []))
+
+    terms = list(dict.fromkeys(terms))
+    if not terms:
+        return "Please provide more specific search terms."
+
+    results = []
+
+    for file in list_source_files(root):
+        if (
+    file.name in SKIP_FILES
+    or "context.py" in file.parts
+    or "tests" in file.parts
+    or file.as_posix().endswith("codespace.py")
+):
+            continue
+
+        try:
+            matches=[]
+            content = read_complete_file(root, str(file))
+            parse=ast.parse(content)
+            for node in ast.walk(parse):
+                if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                    if node.name in functions:
+                        matches.append(node)
+
+        except (ValueError, OSError,SyntaxError):
+            continue
+
+        lines = content.splitlines()
+        searchable = content.lower()
+        filename = file.name.lower()
+
+        matched_terms = [term for term in terms if term in searchable]
+
+        if not matched_terms and not matches:
+            continue
+
+        score = len(matched_terms)
+        if matches:
+            score+=10
+
+        # Give additional weight to filename matches
+        score += 3 * sum(term in filename for term in terms)
+
+        # Give additional weight to database-related imports
+        if "from memora.database import" in searchable:
+            score += 2
+
+        matching_lines = []
+
+        for line_number, line in enumerate(lines, start=1):
+            matched = [term for term in terms if term in line.lower()]
+
+            if matched:
+                matching_lines.append({
+                    "line": line_number,
+                    "content": line.strip()
+                })
+
+        results.append({
+            "file": str(file),
+            "score": score,
+            "matching_lines": matching_lines[:5],
+            "matched_functions": [node.name for node in matches]
+        })
+
+    results.sort(key=lambda item: item["score"], reverse=True)
+
+    return results[:max_results]
+
+def extract_function_source(root:str,user_path:str,function_name):
+
+    file=read_complete_file(root,user_path)
+    ast_parse=ast.parse(file)
+    matches=[]
+    
+    for node in ast.walk(ast_parse):
+        if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
+            if node.name==function_name:
+                extract={"start":node.lineno,"end":node.end_lineno,"actual_source_code":ast.get_source_segment(file,node)}
+                matches.append(extract)
+
+    if not matches:
+        return []
+    return matches
+                
+
+def get_project_function_names(root):
+    function_names = set()
+
+    for file in Path(root).rglob("*.py"):
+        try:
+            content = read_complete_file(root, str(file.relative_to(root)))
+            tree = ast.parse(content)
+
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    function_names.add(node.name)
+
+        except (ValueError, OSError, SyntaxError):
+            continue
+
+    return function_names

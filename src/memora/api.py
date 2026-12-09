@@ -1,7 +1,7 @@
 from fastapi import FastAPI,BackgroundTasks,HTTPException
 from pydantic import BaseModel
 from memora.tools.tools import service, propose_edit
-from memora.codespace import index_project,apply_edit
+from memora.codespace import index_project,apply_edit,read_file,extract_function_source,get_project_function_names
 from memora.agent.agent import (
     run_agent,
     read_file_for_edit,
@@ -39,64 +39,226 @@ class MemoryIn(BaseModel):
     confidence: float = 0.9
     category: str | None = None
 
+_EDIT_VERB_PATTERN = re.compile(
+    r"\b(change|changed|rename|renamed|replace|replaced|modify|modified|edit|edited|editing|refactor|refactored|add|added|remove|removed|delete|deleted)\b"
+)
+
+_NEGATION_PREFIX_PATTERN = re.compile(
+    r"(?:"
+    r"\b(?:do\s+not|don['’]?t|dont|did\s+not|didn['’]?t|never|without|not\s+to|should\s+not|shouldn['’]?t|must\s+not|mustn['’]?t|cannot|can['’]?t|not)\b(?:\s+\w+){0,3}"
+    r"|\bno\b(?:\s+\w+){0,5}"
+    r")\s*$"
+)
+
+
 def extract_file_path(message: str):
     pattern = r'(?<![\w])[\w./\\-]+\.(?:py|js|ts|tsx|jsx|java|cpp|c|go|rs|html|css|json|md|txt)\b'
     match = re.search(pattern, message, re.IGNORECASE)
-    return match.group(0) if match else None    
+    return match.group(0) if match else None
+
+
+def is_edit_intent(message: str, mode: str) -> bool:
+    """Return True only when a code-mode message contains an un-negated edit verb and a file path."""
+    if mode != "code" or extract_file_path(message) is None:
+        return False
+
+    for clause in re.split(r"[.!?;,\n]+", message.lower()):
+        for match in _EDIT_VERB_PATTERN.finditer(clause):
+            prefix = clause[: match.start()]
+            if not _NEGATION_PREFIX_PATTERN.search(prefix):
+                return True
+
+    return False
+
+def extract_mentioned_function_names(answer: str):
+    names = set(
+        re.findall(
+            r"\b(?:function|method)\s+`([A-Za-z_]\w*)`",
+            answer,
+            re.IGNORECASE
+        )
+    )
+
+    names.update(
+        re.findall(
+            r"`([A-Za-z_]\w*)`\s+(?:function|method)\b",
+            answer,
+            re.IGNORECASE
+        )
+    )
+
+    return names
 
 @app.post("/agent")
 def agent(body: AgentIn):
     request_started_at = datetime.now(timezone.utc)
     root_path = None
-    is_edit_request = (
-        body.mode == "code"
-        and any(
-            phrase in body.message.lower()
-            for phrase in [
-                "change ",
-                "rename ",
-                "replace ",
-                "modify ",
-                "edit ",
-                "refactor ",
-                "add ",
-                "remove ",
-                "delete ",
-            ]
-        )
-    )
+    name = None
+    system_prompt = None
+
+    is_edit_request = is_edit_intent(body.message, body.mode)
 
     if body.mode == "code":
         if not body.project_id:
-            raise HTTPException(status_code=400, detail="Project ID is required")
+            raise HTTPException(
+                status_code=400,
+                detail="Project ID is required"
+            )
 
         project = service.store.get_project(body.project_id)
         if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
+            raise HTTPException(
+                status_code=404,
+                detail="Project not found"
+            )
 
         name = project["name"]
         root_path = project.get("root_path")
+
         if not root_path:
             raise HTTPException(
                 status_code=400,
-                detail="Project has no stored root. Re-run /index.",
+                detail="Project has no stored root. Re-run /index."
             )
 
-        text = (
-    f"You are working on the codebase of project {name}.\n"
-    "Follow these rules strictly:\n"
-    "- For codebase questions, use search_memory with category='codebase'.\n"
-    "- For code edit requests, do not use search_memory or list_categories.\n"
-    "- Never determine whether a file exists based on retrieved memories.\n"
-    "- For an edit request, always call read_project_file using the exact path "
-    "provided by the user.\n"
-    "- If read_project_file confirms the file exists, identify the exact "
-    "existing text and call propose_edit with the replacement.\n"
-    "- If the file cannot be read, report the actual tool error. "
-    "Do not suggest a different file without confirmation.\n"
-    "- Never apply edits directly.\n\n"
-    f"User request:\n{body.message}"
+    # Build the prompt
+    if body.mode == "code" and not is_edit_request:
+        from memora.codespace import search_project_code
+        search_started = time.perf_counter()
+
+        results = search_project_code(
+            root_path,
+            body.message,
+            max_results=8
+        )
+        print(
+    "PROJECT SEARCH TIME:",
+    round(time.perf_counter() - search_started, 2),
+    "seconds",
+    flush=True
 )
+        relevant_files = list(dict.fromkeys(
+            item["file"]
+            for item in results
+            if isinstance(item, dict) and "file" in item
+        ))
+        print("SEARCHED FILES:", relevant_files, flush=True)
+
+        file_contents = []
+        remaining_chars = 8000
+        max_files = 2
+        exact_matches = [
+    (item["file"], function_name)
+    for item in results
+    if isinstance(item, dict)
+    for function_name in item.get("matched_functions", [])
+
+]
+        for file_path, function_name in exact_matches:
+            extracted = extract_function_source(root_path, file_path, function_name)
+
+            for item in extracted:
+                source = item["actual_source_code"]
+                section = f"\n--- FUNCTION: {file_path} | {function_name} ---\n{source}\n"
+                if len(section) > remaining_chars:
+                     continue
+                remaining_chars -= len(section)
+                file_contents.append(section)
+                
+
+        for file_path in relevant_files[:max_files]:
+            if any(matched_file == file_path for matched_file, _ in exact_matches):
+                continue
+            if remaining_chars <= 0:
+                break
+
+            content = read_file(
+                root_path,
+                file_path,
+                max_chars=remaining_chars
+            )
+
+            if not isinstance(content, str):
+                content = str(content)
+
+            truncated = len(content) >= remaining_chars
+
+            if truncated:
+                content = (
+                    content[:remaining_chars]
+                    + "\n[FILE CONTENT TRUNCATED]"
+                )
+
+            section = f"\n--- FILE: {file_path} ---\n{content}\n"
+            file_contents.append(section)
+
+            remaining_chars -= len(section)
+        print(
+    "INJECTED CONTEXT CHARS:",
+    sum(len(content) for content in file_contents),
+    flush=True
+)    
+        compact_results = [
+            {
+                "file": item["file"],
+                "score": item["score"],
+                "matching_lines": item["matching_lines"],
+                "matched_functions": item.get("matched_functions", [])
+            }
+            for item in results
+            if isinstance(item, dict) and "file" in item
+        ]
+
+        search_context = (
+            f"PROJECT SEARCH RESULTS:\n{compact_results}\n"
+            f"\nRELEVANT FILE CONTENTS:\n{''.join(file_contents)}"
+        )
+
+        system_prompt = (
+            f"You are working on the codebase of project {name}.\n\n"
+
+            "YOUR ROLE:\n"
+            "Investigate actual project code before answering implementation questions.\n\n"
+
+            "SOURCE-GROUNDED INVESTIGATION RULES:\n"
+            "1. Treat retrieved file contents as the source of truth for current implementation details.\n"
+            "2. Only describe behavior supported by retrieved source code.\n"
+            "3. Never invent code snippets, credentials, variable values, function implementations, or file paths.\n"
+            "4. Only quote code snippets that appear verbatim in retrieved file contents.\n"
+            "5. Distinguish between a function being defined, imported, called, and actually executed.\n"
+            "6. Explain relationships between files only when supported by retrieved code.\n"
+            "7. Distinguish verified facts from reasonable inferences.\n"
+            "8. If evidence is insufficient, explicitly state what could not be verified.\n"
+            "9. Never claim to have inspected a file whose contents were not provided.\n"
+            "10. Mention exact file paths and function names when relevant.\n"
+            "11. Use additional tools only when genuinely necessary.\n"
+            "12. Use search_memory only for historical project context, not as proof of current code.\n\n"
+           "13. When explaining where a function is called or how its result is used, inspect the relevant caller file using read_project_file if its contents are not already available. Never infer call sites from function names, search results, or memory summaries alone.\n"
+           "14. When explaining environment variables, verify the exact variable names used by each function. Do not attribute variables from one function to another, even when those functions are closely related.\n\n"
+
+            "15. Distinguish client creation, authentication, client storage, and subsequent database operations. Do not describe them as the same step.\n"
+            "16. Distinguish values passed in LangGraph configuration from values actually retrieved and used by individual tools.\n"
+            "17. Inspect each tool's implementation before claiming it requires or uses a configuration value. Never assume every tool uses every configurable value.\n"
+            "18. If retrieved source content is incomplete or truncated, do not reconstruct missing code or claim it was verified. Explicitly state the limitation.\n\n"
+
+            "CODE EDITING RULES:\n"
+            "1. Only make changes when the user explicitly requests them.\n"
+            "2. For explicit edit requests, use the existing safe proposal workflow.\n"
+            "3. Never apply edits directly.\n"
+            "4. Do not modify files for investigation or explanation requests.\n"
+
+            "MANDATORY API-TO-AGENT INVESTIGATION:\n"
+"For questions tracing a request through the application, you MUST read "
+"src/memora/api.py and src/memora/agent/agent.py using read_project_file. "
+"Read both files before answering. Do not stop after reading only one file. "
+"Explain the actual functions and calls found in both files.\n"
+        )
+
+        text = (
+            f"{search_context}\n"
+            f"USER REQUEST:\n{body.message}"
+        )
+
     else:
         text = body.message
 
@@ -105,25 +267,28 @@ def agent(body: AgentIn):
     if is_edit_request:
         user_path = extract_file_path(body.message)
 
-        if not user_path:
-            raise HTTPException(
-                status_code=400,
-                detail="Please include the exact file path in your edit request."
-            )
-
         file_content = read_file_for_edit(user_path, root_path)
 
         if isinstance(file_content, dict) and "error" in file_content:
-            raise HTTPException(status_code=400, detail=file_content["error"])
+            raise HTTPException(
+                status_code=400,
+                detail=file_content["error"]
+            )
 
         edit = generate_edit(body.message, file_content)
-        scope_error = validate_edit_scope(body.message, edit)
-
-        if scope_error:
-            raise HTTPException(status_code=400, detail=scope_error)
 
         if "error" in edit:
-            raise HTTPException(status_code=400, detail=edit["error"])
+            raise HTTPException(
+                status_code=400,
+                detail=edit["error"]
+            )
+
+        scope_error = validate_edit_scope(body.message, edit)
+        if scope_error:
+            raise HTTPException(
+                status_code=400,
+                detail=scope_error
+            )
 
         proposal_result = propose_edit.invoke(
             {
@@ -138,6 +303,7 @@ def agent(body: AgentIn):
                 }
             },
         )
+
         if isinstance(proposal_result, dict) and proposal_result.get("error"):
             raise HTTPException(
                 status_code=400,
@@ -152,9 +318,38 @@ def agent(body: AgentIn):
             mode=body.mode,
             project_root=root_path,
             project_id=body.project_id,
+            system_prompt=system_prompt
         )
 
-        message = result["messages"][-1].content.split("</think>")[-1].strip()
+        # message = (
+        #     result["messages"][-1]
+        #     .content.split("</think>")[-1]
+        #     .strip()
+        # )
+        last_message = result["messages"][-1]
+
+        print("FINAL MESSAGE TYPE:", type(last_message).__name__)
+        print("FINAL MESSAGE CONTENT:", repr(last_message.content))
+        print("FINAL MESSAGE TOOL CALLS:", getattr(last_message, "tool_calls", None))
+
+        message = (
+    last_message.content.split("</think>")[-1].strip()
+)
+        if body.mode == "code":
+            function_names = get_project_function_names(root_path)
+            mentioned_functions = extract_mentioned_function_names(message)
+
+            unverified_functions = mentioned_functions - function_names
+            if unverified_functions:
+                warning = ", ".join(sorted(unverified_functions))
+                message += (
+        f"\n\n**Verification warning:** "
+        f"I couldn't verify these function names in the project: {warning}."
+    )
+
+            print("PROJECT FUNCTION COUNT:", len(function_names), flush=True)
+            print("MENTIONED FUNCTIONS:", mentioned_functions, flush=True)
+            print("UNVERIFIED FUNCTIONS:", unverified_functions, flush=True)
 
     elapsed = round(time.perf_counter() - start, 2)
 
@@ -175,14 +370,12 @@ def agent(body: AgentIn):
         }
         for p in proposals
     ]
-    
+
     return {
         "answer": message,
         "proposals": proposal_data,
         "elapsed": elapsed,
     }
-
-    
 
 @app.post("/index")
 def index(body:Indexin, background_tasks:BackgroundTasks):

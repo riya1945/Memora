@@ -5,7 +5,6 @@ from langchain_core.runnables import RunnableConfig
 from memora.memory.service import MemoryService
 from memora.memory.store import MemoryStore
 
-
 store = MemoryStore(use_supabase=True)
 service = MemoryService(store)
 
@@ -32,11 +31,15 @@ def get_experiment(experiment_id: int):
 def search_memory(query: str, category: str | None = None, k: int = 5):
     """Search stored memories for information relevant to the user's question.
 
-    Use for recalling saved information and answering questions about the project.
-    For codebase questions, use category='codebase'.
-    For general memories, leave category unset.
-    Do not use to read the current contents of a source file.
-    """
+Use this tool to recall historical project decisions, previously saved
+information, and durable user context.
+
+Do not use this tool as evidence of current source-code implementation.
+For current code, use search_project_code_tool and read_project_file.
+
+Use category only when the user asks about a specific type of stored memory.
+Leave category unset for general memory searches.
+"""
 
     k = max(1, min(int(k), 10))
 
@@ -104,7 +107,15 @@ def update_memory(old_memory_id: str, new_memory_id: str):
 
 @tool
 def read_project_file(user_path: str, config: RunnableConfig) -> str:
-    """Read a file from the currently selected project."""
+    """Read the actual contents of a source file from the selected project.
+
+Use this after search_project_code_tool identifies relevant files.
+You MUST read the relevant source files before explaining function
+implementations, call relationships, execution flow, or configuration.
+
+Provide the project-relative file path.
+Do not invent file contents or infer implementation details from search snippets.
+"""
     project_root=config.get("configurable", {}).get("project_root")
     if not project_root:
         return "No project is currently selected."
@@ -243,3 +254,25 @@ def open_project_file(user_path: str, config: RunnableConfig) -> str:
     from memora.codespace import open_vscode
     result=open_vscode(project_root,user_path)
     return str(result)
+
+@tool
+def search_project_code_tool(query: str, config: RunnableConfig):
+    """Search the selected project for relevant source code.
+
+Returns matching file paths and snippets, not necessarily complete implementations.
+
+After searching:
+- Use read_project_file to inspect relevant files.
+- Inspect callers when tracing execution flow.
+- Inspect definitions when explaining implementations.
+- Do not treat search results alone as proof of complete behavior.
+"""
+
+    project_root = config.get("configurable", {}).get("project_root")
+
+    if not project_root:
+        return "No project is selected."
+
+    from memora.codespace import search_project_code
+
+    return search_project_code(project_root, query)
