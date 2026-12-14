@@ -12,7 +12,7 @@ import hashlib
 load_dotenv()
 
 SKIP_FILES = {"scratch_langgraph.py", "scratch_ollama.py", "test_supabase_connection.py"}
-IGNORED_DIRS = {".venv", ".git", "__pycache__", "node_modules", ".pytest_cache"}
+IGNORED_DIRS = {".venv", ".git", "__pycache__", "node_modules", ".pytest_cache","eval"}
 SOURCE_EXTENSIONS = {".py"}
 BLOCKED={".env",".git",".venv"}
 
@@ -173,11 +173,13 @@ def read_complete_file(root: str, user_path: str) -> str:
         raise ValueError("Could not access the file")
     
 
-def read_file(root: str, user_path: str, max_chars: int = 9500) -> str:
-    if not isinstance(max_chars, int) or isinstance(max_chars, bool):
+def read_file(root: str, user_path: str, max_chars: int | None = 9500) -> str:
+    if max_chars is not None and (
+    not isinstance(max_chars, int) or isinstance(max_chars, bool)
+):
         return "max_chars must be an integer."
     
-    if max_chars<0:
+    if max_chars is not None and max_chars<0:
         return "max_chars must be non-negative."
     try:
         path = safe_path(root, user_path)
@@ -194,7 +196,7 @@ def read_file(root: str, user_path: str, max_chars: int = 9500) -> str:
     except OSError:
        return "Could not access the file"
 
-    if len(text) > max_chars:
+    if max_chars is not None and len(text) > max_chars:
         return text[:max_chars] + "\n...[truncated]"
 
     return text
@@ -318,13 +320,30 @@ def open_vscode(root:str,user_path:str):
         
     return f"Opened {user_path} in VScode"
 
-def search_project_code(root: str, query: str, max_results: int = 8):
+def _extract_query_function_names(query: str) -> list[str]:
+    """Extract likely code/function identifiers from a query without treating plain English words as functions."""
+    candidates: list[str] = []
+    candidates.extend(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)(?:\(\))?`", query))
+    candidates.extend(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", query))
+
+    for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", query):
+        if (
+            "_" in token
+            or re.search(r"[a-z][A-Z]|[A-Za-z]\d", token)
+            or (token.isupper() and len(token) >= 2)
+        ):
+            candidates.append(token)
+
+    return list(dict.fromkeys(name.lower() for name in candidates))
+
+
+def search_project_code(root: str, query: str, max_results: int = 5):
     if not isinstance(query, str) or not query.strip():
         return "The query should not be empty."
 
     if not isinstance(max_results, int) or isinstance(max_results, bool) or max_results <= 0:
         return "max_results must be a positive integer."
-    function_names=re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b",query)
+    function_names = _extract_query_function_names(query)
     stop_words = {
         "where", "is", "the", "in", "how", "does", "a", "an",
         "to", "of", "for", "find", "search", "project", "explain",
@@ -332,7 +351,15 @@ def search_project_code(root: str, query: str, max_results: int = 8):
         "please", "show", "tell", "don't", "do", "not", "and",
         "this", "that", "actual", "implementation", "initialized"
     }
-    functions = [func.lower() for func in function_names if func.lower() not in stop_words]
+    project_function_names = {
+        name.lower() for name in get_project_function_names(root)
+    }
+
+    functions = [
+        func
+        for func in function_names
+        if func in project_function_names
+    ]
     
 
     terms = [
@@ -360,7 +387,7 @@ def search_project_code(root: str, query: str, max_results: int = 8):
     file.name in SKIP_FILES
     or "context.py" in file.parts
     or "tests" in file.parts
-    or file.as_posix().endswith("codespace.py")
+    
 ):
             continue
 
@@ -370,7 +397,7 @@ def search_project_code(root: str, query: str, max_results: int = 8):
             parse=ast.parse(content)
             for node in ast.walk(parse):
                 if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
-                    if node.name in functions:
+                    if node.name.lower() in functions:
                         matches.append(node)
 
         except (ValueError, OSError,SyntaxError):
@@ -397,15 +424,25 @@ def search_project_code(root: str, query: str, max_results: int = 8):
             score += 2
 
         matching_lines = []
-
+        
         for line_number, line in enumerate(lines, start=1):
             matched = [term for term in terms if term in line.lower()]
-
+            number_of_matched_terms=len(matched)
             if matched:
                 matching_lines.append({
                     "line": line_number,
-                    "content": line.strip()
+                    "content": line.strip(),
+                    "number_of_terms":number_of_matched_terms
                 })
+                
+                
+            else:
+                continue
+        matching_lines = sorted(
+    matching_lines,
+    key=lambda item: item["number_of_terms"],
+    reverse=True
+)[:5]    
 
         results.append({
             "file": str(file),
@@ -418,17 +455,40 @@ def search_project_code(root: str, query: str, max_results: int = 8):
 
     return results[:max_results]
 
-def extract_function_source(root:str,user_path:str,function_name):
-
+def extract_function_source(root:str,user_path:str,function_name=None,line_number=None):
+    if function_name is None and line_number is None:
+        raise ValueError("Provide either function_name or line_number.")
+    if line_number is not None and (
+    not isinstance(line_number, int)
+    or isinstance(line_number, bool)
+    or line_number < 1
+):
+        raise ValueError("line_number must be a positive integer.")
     file=read_complete_file(root,user_path)
     ast_parse=ast.parse(file)
     matches=[]
     
     for node in ast.walk(ast_parse):
         if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):
-            if node.name==function_name:
-                extract={"start":node.lineno,"end":node.end_lineno,"actual_source_code":ast.get_source_segment(file,node)}
-                matches.append(extract)
+            if function_name is not None:
+                if node.name==function_name:
+                    lines=file.splitlines()
+                    start = min(
+    [node.lineno] + [decorator.lineno for decorator in node.decorator_list]
+)
+                    extract={"start":start,"end":node.end_lineno,"actual_source_code":"\n".join(lines[start - 1:node.end_lineno])}
+                    matches.append(extract)
+            elif line_number is not None:
+                if node.lineno<=line_number<=node.end_lineno:
+                    lines=file.splitlines()
+                    start = min(
+    [node.lineno] + [decorator.lineno for decorator in node.decorator_list]
+)
+                    extract={"start":start,"end":node.end_lineno,"actual_source_code":"\n".join(lines[start - 1:node.end_lineno])}
+                    matches.append(extract)
+    if line_number is not None and matches:
+        matches = [min(matches, key=lambda item: item["end"] - item["start"])]        
+
 
     if not matches:
         return []
@@ -438,9 +498,13 @@ def extract_function_source(root:str,user_path:str,function_name):
 def get_project_function_names(root):
     function_names = set()
 
-    for file in Path(root).rglob("*.py"):
+    for file in list_source_files(root):
+        if (
+            file.name in SKIP_FILES
+            or "context.py" in file.parts
+            or "tests" in file.parts): continue
         try:
-            content = read_complete_file(root, str(file.relative_to(root)))
+            content = read_complete_file(root, str(file))
             tree = ast.parse(content)
 
             for node in ast.walk(tree):
@@ -451,3 +515,174 @@ def get_project_function_names(root):
             continue
 
     return function_names
+
+def build_code_context(root: str, question: str) -> str:
+    results = search_project_code(root, question, max_results=8)
+
+    relevant_files = list(dict.fromkeys(
+        item["file"]
+        for item in results
+        if isinstance(item, dict) and "file" in item
+    ))
+
+    print("SEARCHED FILES:", relevant_files, flush=True)
+
+    file_contents = []
+    remaining_chars = 8000
+    max_files = 2
+    injected_function_files = set()
+    extracted_ranges = set()
+
+    exact_matches = [
+        (item["file"], function_name)
+        for item in results
+        if isinstance(item, dict)
+        for function_name in item.get("matched_functions", [])
+    ]
+
+    # 1. Extract functions matched by name.
+    for file_path, function_name in exact_matches:
+        extracted = extract_function_source(
+            root,
+            file_path,
+            function_name=function_name
+        )
+
+        for function in extracted:
+            key = (
+                file_path,
+                function["start"],
+                function["end"]
+            )
+
+            if key in extracted_ranges:
+                continue
+
+            section = (
+                f"\n--- FUNCTION: {file_path} | {function_name} ---\n"
+                f"{function['actual_source_code']}\n"
+            )
+
+            if len(section) > remaining_chars:
+                continue
+
+            remaining_chars -= len(section)
+            file_contents.append(section)
+            extracted_ranges.add(key)
+            injected_function_files.add(file_path)
+
+    # 2. Extract enclosing functions using matching line numbers.
+    for item in results:
+        if not isinstance(item, dict) or "file" not in item:
+            continue
+
+        file_path = item["file"]
+
+        for match in item.get("matching_lines", []):
+            line_number = match["line"]
+
+            extracted = extract_function_source(
+                root,
+                file_path,
+                line_number=line_number
+            )
+
+            for function in extracted:
+                key = (
+                    file_path,
+                    function["start"],
+                    function["end"]
+                )
+
+                if key in extracted_ranges:
+                    continue
+
+                section = (
+                    f"\n--- FUNCTION: {file_path} | "
+                    f"lines {function['start']}-{function['end']} ---\n"
+                    f"{function['actual_source_code']}\n"
+                )
+
+                if len(section) > remaining_chars:
+                    continue
+
+                remaining_chars -= len(section)
+                file_contents.append(section)
+                extracted_ranges.add(key)
+                injected_function_files.add(file_path)
+
+    # 3. File fallback.
+    for file_path in relevant_files[:max_files]:
+        if remaining_chars <= 0:
+            break
+
+        header = f"\n--- FILE: {file_path} ---\n"
+        truncation_marker = "\n...[truncated]"
+
+        available_chars = (
+            remaining_chars
+            - len(header)
+            - 1
+            - len(truncation_marker)
+        )
+
+        if available_chars <= 0:
+            break
+
+        content = read_file(
+            root,
+            file_path,
+            max_chars=available_chars
+        )
+
+        if not isinstance(content, str):
+            content = str(content)
+
+        section = f"{header}{content}\n"
+
+        if len(section) > remaining_chars:
+            continue
+
+        file_contents.append(section)
+        remaining_chars -= len(section)
+
+    # 4. Print diagnostics.
+    print("\nINJECTED SOURCE BREAKDOWN:", flush=True)
+
+    for section in file_contents:
+        first_line = section.strip().splitlines()[0]
+
+        print({
+            "source": first_line,
+            "characters": len(section),
+            "type": (
+                "function"
+                if first_line.startswith("--- FUNCTION:")
+                else "file"
+            ),
+        }, flush=True)
+
+    print(
+        "INJECTED CONTEXT CHARS:",
+        sum(len(content) for content in file_contents),
+        flush=True
+    )
+
+    # 5. Build search context.
+    compact_results = [
+        {
+            "file": item["file"],
+            "score": item["score"],
+            "matching_lines": item["matching_lines"],
+            "matched_functions": item.get("matched_functions", [])
+        }
+        for item in results
+        if isinstance(item, dict) and "file" in item
+    ]
+
+    search_context = (
+        f"PROJECT SEARCH RESULTS:\n{compact_results}\n"
+        f"\nRELEVANT FILE CONTENTS:\n{''.join(file_contents)}"
+    )
+
+    return search_context

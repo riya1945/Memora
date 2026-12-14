@@ -40,10 +40,28 @@ context_manager = ContextManager(
     retriever=service.retriever
 )
 
-llm = ChatOllama(
-    model=os.getenv("MEMORA_LLM_MODEL", "qwen3:8b"),temperature=0,num_ctx=int(os.getenv("MEMORA_NUM_CTX", "4096"))
-    ,reasoning=True
-)
+# llm = ChatOllama(
+#     model=os.getenv("MEMORA_LLM_MODEL", "qwen3:8b"),temperature=0,num_ctx=int(os.getenv("MEMORA_NUM_CTX", "4096"))
+#     ,reasoning=True
+# )
+
+reasoning_setting = os.getenv("MEMORA_REASONING", "").strip().lower()
+
+if reasoning_setting not in ("", "true", "false"):
+    raise ValueError("MEMORA_REASONING must be true, false, or unset")
+
+llm_config = {
+    "model": os.getenv("MEMORA_LLM_MODEL", "qwen3:4b"),
+    "temperature": 0,
+    "num_ctx": int(os.getenv("MEMORA_NUM_CTX", "4096")),
+    "num_predict":900
+}
+
+if reasoning_setting:
+    llm_config["reasoning"] = reasoning_setting == "true"
+
+llm = ChatOllama(**llm_config)
+print("REASONING:", repr(llm.reasoning), type(llm.reasoning))
 
 everyday_tools = [
     search_memory,
@@ -105,7 +123,8 @@ def run_agent(
     mode="everyday",
     project_root: str | None = None,
     project_id: str | None = None,
-    system_prompt:str | None=None
+    system_prompt:str | None=None,
+    use_tools: bool = True
 ):
     if mode == "code":
         category = "codebase"
@@ -151,15 +170,19 @@ Current user request:
     else:
         prompt = user_input
 
-    if "qwen3" in getattr(llm, "model", "").lower():
-        prompt = prompt + "\n\n/no_think"
-
+    
     messages = []
 
     if system_prompt:
         messages.append(SystemMessage(content=system_prompt))
 
     messages.append(HumanMessage(content=prompt))
+    if mode == "code" and not use_tools:
+        response = llm.invoke([
+        SystemMessage(content=system_prompt),
+        HumanMessage(content=prompt),
+    ])
+        return {"messages": [response]}
     try:
         content = active_graph.invoke(
             {"messages":messages},

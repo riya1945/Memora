@@ -1,5 +1,5 @@
 from uuid import UUID
-
+import ast
 from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
 from memora.memory.service import MemoryService
@@ -106,7 +106,7 @@ def update_memory(old_memory_id: str, new_memory_id: str):
     }
 
 @tool
-def read_project_file(user_path: str, config: RunnableConfig) -> str:
+def read_project_file(user_path: str, config: RunnableConfig,start_line:int=1,end_line:int|None=None) -> str:
     """Read the actual contents of a source file from the selected project.
 
 Use this after search_project_code_tool identifies relevant files.
@@ -115,13 +115,40 @@ implementations, call relationships, execution flow, or configuration.
 
 Provide the project-relative file path.
 Do not invent file contents or infer implementation details from search snippets.
+
+Optional line-range arguments:
+- start_line: First line to read (1-based, defaults to 1).
+- end_line: Last line to read (inclusive). Defaults to the end of the file.
+
+When search results identify relevant line numbers, read the surrounding
+section using start_line and end_line instead of reading the entire file.
+
+Investigation guidance:
+- Read each relevant file only when its contents are not already available in the conversation.
+- Do not reread the same file without a specific reason.
+- If you need a different part of a file, use start_line and end_line.
+- For request-flow questions, inspect the relevant caller and callee files, not just the API file.
 """
     project_root=config.get("configurable", {}).get("project_root")
+    if not isinstance(start_line, int) or isinstance(start_line, bool) or start_line < 1:
+        return "start_line must be a positive integer."
+
+    if end_line is not None:
+        if not isinstance(end_line, int) or isinstance(end_line, bool) or end_line < 1:
+            return "end_line must be a positive integer."
+        if end_line < start_line:
+            return "end_line cannot be before start_line."
     if not project_root:
         return "No project is currently selected."
     from memora.codespace import read_file  # to avoid circular import
-    file=read_file(project_root,user_path,max_chars=8000)
-    return file
+    file=read_file(project_root,user_path,max_chars=None)
+    if file.startswith(("Path is outside", "Path is blocked", "Output is not a file", "Could not")):
+        return file
+    lines = file.splitlines()
+    selected_lines = lines[start_line - 1:end_line]
+    result = "\n".join(selected_lines)
+
+    return result
 
 @tool
 def propose_edit(
@@ -190,7 +217,14 @@ Never apply the edit directly. The user must approve the proposal."""
         }
 
     new_content = old_content.replace(old_text, new_text, 1)
-
+    if user_path.endswith(".py"):
+        try:
+            ast.parse(new_content)
+        except SyntaxError as e:
+            return {
+            "error": f"This edit would leave a syntax error at line {e.lineno}. "
+                     "Fix new_text and propose again."
+        }
     expected_old_hash = get_file_hash(old_content)
 
     changes = generate_diff(

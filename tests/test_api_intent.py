@@ -42,7 +42,10 @@ def test_agent_endpoint_routes_negated_investigation_without_editing(tmp_path):
     with (
         patch("memora.api.service.store.get_project", return_value=fake_project),
         patch("memora.api.service.store.list_pending_proposals", return_value=[]),
-        patch("memora.codespace.search_project_code", return_value=[]),
+                patch(
+            "memora.api.build_code_context",
+            return_value="--- FUNCTION: src/memora/agent/agent.py | build_graph ---\ndef build_graph(): ...\n",
+        ),
         patch("memora.api.generate_edit") as mock_generate_edit,
         patch(
             "memora.api.run_agent",
@@ -101,4 +104,24 @@ def test_agent_endpoint_routes_legitimate_edit_proposal_request(tmp_path):
     assert len(data["proposals"]) == 1
     mock_generate_edit.assert_called_once()
     mock_propose_edit.invoke.assert_called_once()
+    mock_run_agent.assert_not_called()
+
+def test_agent_endpoint_skips_model_when_nothing_retrieved(tmp_path):
+    client = TestClient(app)
+    fake_project = {"id": "proj-1", "name": "Memora", "root_path": str(tmp_path)}
+
+    with (
+        patch("memora.api.service.store.get_project", return_value=fake_project),
+        patch("memora.api.service.store.list_pending_proposals", return_value=[]),
+        patch("memora.api.build_code_context", return_value=""),
+        patch("memora.api.run_agent") as mock_run_agent,
+    ):
+        resp = client.post(
+            "/agent",
+            json={"message": "Where is the Stripe payment code?",
+                  "mode": "code", "project_id": "proj-1"},
+        )
+
+    assert resp.status_code == 200
+    assert "couldn't find anything" in resp.json()["answer"]
     mock_run_agent.assert_not_called()

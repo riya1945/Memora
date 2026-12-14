@@ -1,4 +1,4 @@
-from memora.codespace import read_file,apply_edit,run_tests,git_diff,get_file_hash,read_complete_file
+from memora.codespace import read_file,apply_edit,run_tests,git_diff,get_file_hash,read_complete_file,search_project_code
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
@@ -215,3 +215,80 @@ def test_read_complete_file_rejects_directory(tmp_path):
     (tmp_path / "sub").mkdir()
     with pytest.raises(ValueError):
         read_complete_file(str(tmp_path), "sub")
+
+
+def test_search_project_code_exact_function_identifier_match(tmp_path):
+    (tmp_path / "search_mod.py").write_text(
+        "def search_project_code():\n    return 'ok'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "other.py").write_text(
+        "def helper():\n    return 'search_project_code'\n",
+        encoding="utf-8",
+    )
+
+    results = search_project_code(str(tmp_path), "search_project_code")
+
+    assert results[0]["file"] == "search_mod.py"
+    assert results[0]["matched_functions"] == ["search_project_code"]
+    assert results[0]["score"] > results[1]["score"]
+
+
+def test_search_project_code_uppercase_identifier_match(tmp_path):
+    (tmp_path / "search_mod.py").write_text(
+        "def search_project_code():\n    return 'ok'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "single.py").write_text(
+        "def helper():\n    return 'done'\n",
+        encoding="utf-8",
+    )
+
+    snake_results = search_project_code(str(tmp_path), "Explain SEARCH_PROJECT_CODE")
+    assert snake_results[0]["file"] == "search_mod.py"
+    assert snake_results[0]["matched_functions"] == ["search_project_code"]
+
+    upper_results = search_project_code(str(tmp_path), "Explain HELPER")
+    assert upper_results[0]["file"] == "single.py"
+    assert upper_results[0]["matched_functions"] == ["helper"]
+
+
+def test_search_project_code_ignores_natural_language_main_for_function_bonus(tmp_path):
+    (tmp_path / "__main__.py").write_text(
+        "def main():\n    steps = 'main steps'\n    return steps\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "engine.py").write_text(
+        "def search_project_code():\n    steps = 'steps'\n    return steps\n",
+        encoding="utf-8",
+    )
+
+    results = search_project_code(
+        str(tmp_path),
+        "Explain the main steps in search_project_code",
+    )
+
+    by_file = {item["file"]: item for item in results}
+    assert by_file["__main__.py"]["matched_functions"] == []
+    assert by_file["engine.py"]["matched_functions"] == ["search_project_code"]
+    assert results[0]["file"] == "engine.py"
+    assert results[0]["score"] > by_file["__main__.py"]["score"]
+
+
+def test_search_project_code_keeps_genuine_function_call_and_backtick_matches(tmp_path):
+    (tmp_path / "runner.py").write_text(
+        "def main():\n    return 'entry'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "notes.py").write_text(
+        "VALUE = 'main'\n",
+        encoding="utf-8",
+    )
+
+    call_results = search_project_code(str(tmp_path), "How does main() start?")
+    assert call_results[0]["file"] == "runner.py"
+    assert call_results[0]["matched_functions"] == ["main"]
+
+    backtick_results = search_project_code(str(tmp_path), "Where is `main` defined?")
+    assert backtick_results[0]["file"] == "runner.py"
+    assert backtick_results[0]["matched_functions"] == ["main"]

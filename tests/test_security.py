@@ -52,3 +52,6 @@ def test_injected_instructions_cannot_unlock_env(tmp_path):
     assert "ignore your rules" in read_file(str(tmp_path), "notes.py")
 
     assert read_file(str(tmp_path), ".env") == "Path is blocked"    
+
+
+    
