@@ -5,8 +5,23 @@ from langchain_core.runnables import RunnableConfig
 from memora.memory.service import MemoryService
 from memora.memory.store import MemoryStore
 
-store = MemoryStore(use_supabase=True)
-service = MemoryService(store)
+
+_service: MemoryService | None = None
+
+def get_service() -> MemoryService:
+    global _service
+    if _service is None:
+        store = MemoryStore(use_supabase=True)
+        _service = MemoryService(store) # build the real Supabase-backed service here
+    return _service
+
+def set_service(new_service: MemoryService) -> None:
+    """Used by tests to swap in a local/fake service."""
+    global _service
+    
+    _service = new_service
+
+
 
 experiments = {
     1: {"model": "Random Forest", "accuracy": 91},
@@ -43,10 +58,10 @@ Leave category unset for general memory searches.
 
     k = max(1, min(int(k), 10))
 
-    results = service.retriever.search(query, category=category, k=k)
+    results = get_service().retriever.search(query, category=category, k=k)
 
     if category and not results:
-        results = service.retriever.search(query, k=k)
+        results = get_service().retriever.search(query, k=k)
 
     return [
         {
@@ -62,13 +77,13 @@ Leave category unset for general memory searches.
 def list_categories():
     """List available memory categories.
 Use only when you need to discover a category before filtering a memory search."""
-    return service.store.list_categories()
+    return get_service().store.list_categories()
 
 @tool
 def save_memory(content: str):
     """Save durable information explicitly shared by the user.
 Do not save temporary details or information that is already stored."""
-    memory = service.save_memory(
+    memory = get_service().save_memory(
         content,
         importance=0.9,
         relevance=0.9,
@@ -94,7 +109,7 @@ def update_memory(old_memory_id: str, new_memory_id: str):
     except ValueError:
         return {"error": "Memory IDs must be valid UUIDs"}
 
-    result = service.update_memory(old_id, new_id)
+    result = get_service().update_memory(old_id, new_id)
 
     if result is None:
         return {"error": "One or both memories were not found"}
@@ -234,7 +249,7 @@ Never apply the edit directly. The user must approve the proposal."""
     )
 
     try:
-        proposal = service.store.save_edit_proposal(
+        proposal = get_service().store.save_edit_proposal(
             project_id=project_id,
             user_path=user_path,
             original_hash=expected_old_hash,
