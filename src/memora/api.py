@@ -20,11 +20,7 @@ app=FastAPI()
 class Indexin(BaseModel):
     root:str
     name:str
-class ApplyEditIn(BaseModel):
-    project_id:str
-    user_path:str
-    new_content:str
-    expected_old_hash: str
+
 
 
 class AgentIn(BaseModel):
@@ -327,14 +323,7 @@ def search(q:str,category:str | None=None, k:int=5):
 def categories():
     return [{"category": c} for c in get_service().store.list_categories()]
 
-@app.post("/apply_edit")
-def apply_edit_endpoint(body:ApplyEditIn):
-    project = get_service().store.get_project(body.project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    root_path = project["root_path"]
-    result=apply_edit(root_path,body.user_path,body.new_content,body.expected_old_hash)
-    return {"result": result}
+
 
 @app.post("/proposals/{proposal_id}/approve")
 def approve(proposal_id: UUID):
