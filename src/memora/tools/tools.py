@@ -23,25 +23,6 @@ def set_service(new_service: MemoryService) -> None:
 
 
 
-experiments = {
-    1: {"model": "Random Forest", "accuracy": 91},
-    2: {"model": "XGBoost", "accuracy": 94},
-    3: {"model": "Neural Network", "accuracy": 89},
-}
-
-
-@tool
-def search_project(query: str):
-    """Search experimental results and project performance information."""
-    return "XGBoost achieved the highest accuracy of 94%"
-
-
-@tool
-def get_experiment(experiment_id: int):
-    """Return the respective experiment based on the experiment id."""
-    return experiments.get(experiment_id, {"error": "Experiment not found"})
-
-
 @tool
 def search_memory(query: str, category: str | None = None, k: int = 5):
     """Search stored memories for information relevant to the user's question.
