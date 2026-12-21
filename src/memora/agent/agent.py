@@ -18,7 +18,7 @@ from memora.tools.tools import (
 from memora.context.budget import ContextBudget
 from memora.context.tokenizer import TokenCounter
 from memora.context.manager import ContextManager
-from memora.tools.tools import service
+from memora.tools.tools import get_service
 import re
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import StateGraph, MessagesState, START
@@ -34,11 +34,13 @@ context_budget = ContextBudget(
 
 token_counter = TokenCounter()
 
-context_manager = ContextManager(
-    budget=context_budget,
-    token_counter=token_counter,
-    retriever=service.retriever
-)
+
+def get_context_manager() -> ContextManager:
+    return ContextManager(
+        budget=context_budget,
+        token_counter=token_counter,
+        retriever=get_service().retriever,
+    )
 
 # llm = ChatOllama(
 #     model=os.getenv("MEMORA_LLM_MODEL", "qwen3:8b"),temperature=0,num_ctx=int(os.getenv("MEMORA_NUM_CTX", "4096"))
@@ -153,6 +155,7 @@ def run_agent(
     if mode == "code":
         formatted_context = ""
     else:
+        context_manager=get_context_manager()
         selected_context = context_manager.select_context(
         user_input,
         category=category,

@@ -2,7 +2,7 @@
 from memora.memory.service import MemoryService
 from memora.memory.store import MemoryStore
 from memora.memory.retrieval import MemoryRetriever
-from memora.tools.tools import save_memory, search_memory, service
+from memora.tools.tools import save_memory, search_memory,set_service
 from memora.context.manager import ContextManager
 from memora.context.budget import ContextBudget
 from memora.context.tokenizer import TokenCounter
@@ -97,6 +97,8 @@ def test_service_with_update():
 
 
 def test_tool_save_and_search_mem():
+    memory_service = MemoryService(MemoryStore()) 
+    set_service(memory_service)  
     saved_memory = save_memory.invoke({
         "content": "Memora uses PostgreSQL for persistent storage."
     })
@@ -117,7 +119,7 @@ def test_tool_save_and_search_mem():
     context_manager = ContextManager(
         budget=context_budget,
         token_counter=token_counter,
-        retriever=service.retriever,
+        retriever=memory_service.retriever,
     )
 
     selected_context = context_manager.select_context(

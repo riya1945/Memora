@@ -1,6 +1,6 @@
 from fastapi import FastAPI,BackgroundTasks,HTTPException
 from pydantic import BaseModel
-from memora.tools.tools import service, propose_edit
+from memora.tools.tools import get_service, propose_edit
 from memora.codespace import index_project,apply_edit,read_file,extract_function_source,get_project_function_names,build_code_context
 from memora.agent.agent import (
     run_agent,
@@ -14,17 +14,15 @@ from datetime import datetime, timezone
 from uuid import UUID
 import time
 import re 
+import os
+from pathlib import Path
 
 app=FastAPI()
 
 class Indexin(BaseModel):
     root:str
     name:str
-class ApplyEditIn(BaseModel):
-    project_id:str
-    user_path:str
-    new_content:str
-    expected_old_hash: str
+
 
 
 class AgentIn(BaseModel):
@@ -56,6 +54,23 @@ ACTION_PATTERNS = [
     r"\bopen\b.*\b(file|in vscode|in vs code)\b",
     r"\blist\b.*\bcategories\b",
 ]
+
+
+def get_allowed_roots() -> list[Path]:
+    """Folders that projects may be indexed from, set in MEMORA_ALLOWED_ROOTS.
+    Several folders are separated by ';' on Windows (':' on Mac/Linux)."""
+    raw = os.getenv("MEMORA_ALLOWED_ROOTS", "")
+    return [Path(p).resolve() for p in raw.split(os.pathsep) if p.strip()]
+
+
+def is_allowed_root(root: str) -> bool:
+    try:
+        candidate = Path(root).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False  # path doesn't exist or can't be resolved
+    if not candidate.is_dir():
+        return False
+    return any(candidate.is_relative_to(allowed) for allowed in get_allowed_roots())
 
 def needs_tools(message: str) -> bool:
     m = message.lower()
@@ -128,7 +143,7 @@ def agent(body: AgentIn):
         if not body.project_id:
             raise HTTPException(status_code=400, detail="Project ID is required")
 
-        project = service.store.get_project(body.project_id)
+        project = get_service().store.get_project(body.project_id)
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
 
@@ -255,7 +270,7 @@ def agent(body: AgentIn):
     proposals = []
 
     if body.mode == "code":
-        proposals = service.store.list_pending_proposals(
+        proposals = get_service().store.list_pending_proposals(
             body.project_id,
             created_after=request_started_at,
         )
@@ -277,18 +292,25 @@ def agent(body: AgentIn):
         "elapsed": elapsed,
     }
 
+
+
 @app.post("/index")
-def index(body:Indexin, background_tasks:BackgroundTasks):
-    background_tasks.add_task(index_project,body.root,body.name)
+def index(body: Indexin, background_tasks: BackgroundTasks):
+    if not is_allowed_root(body.root):
+        raise HTTPException(
+            status_code=403,
+            detail="Folder is not inside an allowed project root. Set MEMORA_ALLOWED_ROOTS.",
+        )
+    background_tasks.add_task(index_project, body.root, body.name)
     return {"status": "started", "project": body.name}
 
 @app.get("/projects")
 def projects():
-    return service.store.list_projects()
+    return get_service().store.list_projects()
 
 @app.post("/memories")
 def memories(body:MemoryIn):
-    memory=service.save_memory(
+    memory=get_service().save_memory(
     content=body.content,
     importance=body.importance,
     relevance=body.relevance,
@@ -311,7 +333,7 @@ def health():
 
 @app.get("/search")
 def search(q:str,category:str | None=None, k:int=5):
-    results=service.retriever.search(q,k,category)
+    results=get_service().retriever.search(q,k,category)
     return [
             {
                 "id": doc.metadata["id"],
@@ -325,43 +347,36 @@ def search(q:str,category:str | None=None, k:int=5):
 
 @app.get("/categories")
 def categories():
-    return [{"category": c} for c in service.store.list_categories()]
+    return [{"category": c} for c in get_service().store.list_categories()]
 
-@app.post("/apply_edit")
-def apply_edit_endpoint(body:ApplyEditIn):
-    project = service.store.get_project(body.project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    root_path = project["root_path"]
-    result=apply_edit(root_path,body.user_path,body.new_content,body.expected_old_hash)
-    return {"result": result}
+
 
 @app.post("/proposals/{proposal_id}/approve")
 def approve(proposal_id: UUID):
-    proposal=service.store.get_edit_proposal(proposal_id)
+    proposal=get_service().store.get_edit_proposal(proposal_id)
     if not proposal:
         raise HTTPException(404,"Proposal not found")
     if proposal["status"]!="pending":
         raise HTTPException(409,"Proposal is not pending")
-    project_root=service.store.get_project_root(project_id=proposal["project_id"])
+    project_root=get_service().store.get_project_root(project_id=proposal["project_id"])
     if not project_root:
         raise HTTPException(400, "Project has no stored root")
     edit=apply_edit(project_root,proposal["user_path"],proposal["new_content"],proposal["original_hash"])
     if edit.startswith("Successfully"):
-        service.store.update_edit_proposal_status(proposal_id,"applied")
+        get_service().store.update_edit_proposal_status(proposal_id,"applied")
         return {"status":"applied","message":edit}
     else:
         raise HTTPException(409,edit)
 
 @app.post("/proposals/{proposal_id}/reject")
 def reject(proposal_id:UUID):
-    proposal = service.store.get_edit_proposal(proposal_id)
+    proposal = get_service().store.get_edit_proposal(proposal_id)
     if not proposal:
         raise HTTPException(404, "Proposal not found")
     if proposal["status"] != "pending":
         raise HTTPException(409, "Proposal is not pending")
 
-    updated = service.store.update_edit_proposal_status(proposal_id, "rejected")
+    updated = get_service().store.update_edit_proposal_status(proposal_id, "rejected")
     if not updated:
         raise HTTPException(409, "Proposal is not pending")
 

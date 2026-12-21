@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch,MagicMock
 
 from fastapi.testclient import TestClient
 
@@ -38,11 +38,12 @@ def test_is_edit_intent_preserves_legitimate_edit_requests():
 def test_agent_endpoint_routes_negated_investigation_without_editing(tmp_path):
     client = TestClient(app)
     fake_project = {"id": "proj-1", "name": "Memora", "root_path": str(tmp_path)}
-
+    fake_service = MagicMock()
+    fake_service.store.get_project.return_value = fake_project
+    fake_service.store.list_pending_proposals.return_value = []
     with (
-        patch("memora.api.service.store.get_project", return_value=fake_project),
-        patch("memora.api.service.store.list_pending_proposals", return_value=[]),
-                patch(
+        patch("memora.api.get_service", return_value=fake_service),
+            patch(
             "memora.api.build_code_context",
             return_value="--- FUNCTION: src/memora/agent/agent.py | build_graph ---\ndef build_graph(): ...\n",
         ),
@@ -62,25 +63,23 @@ def test_agent_endpoint_routes_negated_investigation_without_editing(tmp_path):
     mock_run_agent.assert_called_once()
     mock_generate_edit.assert_not_called()
 
-
 def test_agent_endpoint_routes_legitimate_edit_proposal_request(tmp_path):
     client = TestClient(app)
     fake_project = {"id": "proj-1", "name": "Memora", "root_path": str(tmp_path)}
+    fake_service = MagicMock()
+    fake_service.store.get_project.return_value = fake_project
+    fake_service.store.list_pending_proposals.return_value = [
+        {
+            "id": "prop-1",
+            "user_path": "src/memora/agent/agent.py",
+            "diff": "--- a\n+++ b\n",
+            "status": "pending",
+            "created_at": "2026-12-08T00:00:00Z",
+        }
+    ]
 
     with (
-        patch("memora.api.service.store.get_project", return_value=fake_project),
-        patch(
-            "memora.api.service.store.list_pending_proposals",
-            return_value=[
-                {
-                    "id": "prop-1",
-                    "user_path": "src/memora/agent/agent.py",
-                    "diff": "--- a\n+++ b\n",
-                    "status": "pending",
-                    "created_at": "2026-12-08T00:00:00Z",
-                }
-            ],
-        ),
+        patch("memora.api.get_service", return_value=fake_service),
         patch("memora.api.read_file_for_edit", return_value='num_ctx=int(os.getenv("MEMORA_NUM_CTX", "8192"))'),
         patch(
             "memora.api.generate_edit",
@@ -109,10 +108,11 @@ def test_agent_endpoint_routes_legitimate_edit_proposal_request(tmp_path):
 def test_agent_endpoint_skips_model_when_nothing_retrieved(tmp_path):
     client = TestClient(app)
     fake_project = {"id": "proj-1", "name": "Memora", "root_path": str(tmp_path)}
-
+    fake_service = MagicMock()
+    fake_service.store.get_project.return_value = fake_project
+    fake_service.store.list_pending_proposals.return_value = []
     with (
-        patch("memora.api.service.store.get_project", return_value=fake_project),
-        patch("memora.api.service.store.list_pending_proposals", return_value=[]),
+        patch("memora.api.get_service", return_value=fake_service),
         patch("memora.api.build_code_context", return_value=""),
         patch("memora.api.run_agent") as mock_run_agent,
     ):
