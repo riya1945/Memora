@@ -1,5 +1,5 @@
 import os
-from memora.tools.tools import service
+from memora.tools.tools import get_service
 from pathlib import Path
 import ast
 import sys
@@ -92,10 +92,10 @@ def summarise_file(info: dict, description: str = "") -> str:
 
 def index_project(root: str, name: str) -> None:
     root_path = Path(root)
-    project_id = service.store.get_or_create_project(name,root_path)
+    project_id = get_service().store.get_or_create_project(name,root_path)
 
     existing = [
-        mem for mem in service.store.list_memories(status="active")
+        mem for mem in get_service().store.list_memories(status="active")
         if mem.project_id == project_id
     ]
 
@@ -110,9 +110,9 @@ def index_project(root: str, name: str) -> None:
         # Re-scan: archive the old memory for this file
         for mem in existing:
             if mem.content.startswith(str(file) + " "):
-                service.store.archive_memory(mem.id)
+                get_service().store.archive_memory(mem.id)
 
-        saved = service.save_memory(
+        saved = get_service().save_memory(
             summary,
             importance=0.9,
             relevance=0.9,
@@ -143,7 +143,7 @@ Source:
 Description:
 
 /no_think"""
-    response=service.classifier.invoke(prompt)
+    response=get_service().classifier.invoke(prompt)
     return response.content.split("</think>")[-1].strip()
 
 def safe_path(root:str,user_path:str)->Path:
