@@ -4,7 +4,14 @@ from fastapi.testclient import TestClient
 
 from memora.api import app
 from memora.codespace import get_file_hash
+from memora.agent.agent import _trim_common_lines
 
+
+def test_trims_to_the_changed_line():
+    old = "def add_values(a, b):\n    return a + b\n\ndef multiply_values(a, b):\n    return a * b"
+    new = "def sum_values(a, b):\n    return a + b\n\ndef multiply_values(a, b):\n    return a * b"
+    assert _trim_common_lines(old, new) == ("def add_values(a, b):", "def sum_values(a, b):")
+    
 
 def test_files_cannot_be_edited_without_an_approved_proposal(tmp_path):
     target = tmp_path / "demo.py"

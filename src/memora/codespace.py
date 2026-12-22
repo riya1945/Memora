@@ -337,6 +337,13 @@ def _extract_query_function_names(query: str) -> list[str]:
     return list(dict.fromkeys(name.lower() for name in candidates))
 
 
+def _contains_term(text: str, term: str) -> bool:
+    """True if term appears as a whole word. Underscores count as separators,
+    so 'stripe' matches 'charge_stripe' but 'implemented' does not match
+    'notimplementederror'."""
+    pattern = rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])"
+    return re.search(pattern, text) is not None
+
 def search_project_code(root: str, query: str, max_results: int = 5):
     if not isinstance(query, str) or not query.strip():
         return "The query should not be empty."
@@ -349,7 +356,9 @@ def search_project_code(root: str, query: str, max_results: int = 5):
         "to", "of", "for", "find", "search", "project", "explain",
         "relevant", "code", "file", "files", "modify", "anything",
         "please", "show", "tell", "don't", "do", "not", "and",
-        "this", "that", "actual", "implementation", "initialized"
+        "this", "that", "actual", "implementation", "initialized","implemented", "implement", "processing", "identify", "function",
+"functions", "which", "what", "used", "uses", "work", "works",
+"happens"
     }
     project_function_names = {
         name.lower() for name in get_project_function_names(root)
@@ -426,7 +435,7 @@ def search_project_code(root: str, query: str, max_results: int = 5):
         matching_lines = []
         
         for line_number, line in enumerate(lines, start=1):
-            matched = [term for term in terms if term in line.lower()]
+            matched = [term for term in terms if _contains_term(line.lower(), term)]
             number_of_matched_terms=len(matched)
             if matched:
                 matching_lines.append({

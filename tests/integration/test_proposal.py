@@ -71,7 +71,7 @@ print("\nAll proposal status tests passed!")
 
 def test_propose_edit():
     from pathlib import Path
-    from memora.tools.tools import propose_edit, service
+    from memora.tools.tools import propose_edit, get_service
 
     test_root = Path("temp_memora_test").resolve()
     test_root.mkdir(exist_ok=True)
@@ -80,7 +80,7 @@ def test_propose_edit():
     original_content = "def greet():\n    print('Hello')\n"
     file_path.write_text(original_content, encoding="utf-8")
 
-    projects = service.store.list_projects()
+    projects = get_service().store.list_projects()
     assert projects, "No Supabase projects found."
     project_id = projects[0]["id"]
 
@@ -107,7 +107,7 @@ def test_propose_edit():
     assert file_path.read_text(encoding="utf-8") == original_content
 
     # Supabase must contain the complete updated file
-    proposal = service.store.get_edit_proposal(result["proposal_id"])
+    proposal = get_service().store.get_edit_proposal(result["proposal_id"])
 
     assert proposal["new_content"] == (
         "def greet():\n    print('Hello Memora')\n"
