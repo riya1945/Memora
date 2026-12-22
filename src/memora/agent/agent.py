@@ -120,6 +120,7 @@ tool_map = {
 "run_project_tests": run_project_tests,
 "open_project_file": open_project_file
 }
+
 def run_agent(
     user_input,
     mode="everyday",
@@ -137,20 +138,7 @@ def run_agent(
         exclude_category = "codebase"
         active_graph = everyday_graph
 
-    is_edit_request = any(
-        phrase in user_input.lower()
-        for phrase in [
-            "change ",
-            "rename ",
-            "replace ",
-            "modify ",
-            "edit ",
-            "add ",
-            "remove ",
-            "delete ",
-            "refactor ",
-        ]
-    )
+   
 
     if mode == "code":
         formatted_context = ""

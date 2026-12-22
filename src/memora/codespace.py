@@ -338,9 +338,9 @@ def _extract_query_function_names(query: str) -> list[str]:
 
 
 def _contains_term(text: str, term: str) -> bool:
-    """True if term appears as a whole word. Underscores count as separators,
-    so 'stripe' matches 'charge_stripe' but 'implemented' does not match
-    'notimplementederror'."""
+    def _contains_term(text: str, term: str) -> bool:
+        """True if term appears as a whole word. Underscores count as separators,
+    so 'user' matches 'get_user' but 'port' does not match 'report'."""
     pattern = rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])"
     return re.search(pattern, text) is not None
 
@@ -525,6 +525,37 @@ def get_project_function_names(root):
 
     return function_names
 
+
+def find_route_handlers(root: str, question: str) -> list[tuple[str, str]]:
+    """Find FastAPI handler functions for API paths mentioned in the question,
+    e.g. 'POST /index' -> ('src/memora/api.py', 'index')."""
+    paths = set(re.findall(r"(?<![\w/])(/[a-z_][a-z0-9_/{}-]*)", question.lower()))
+    if not paths:
+        return []
+
+    handlers = []
+    for file in list_source_files(root):
+        if file.name in SKIP_FILES or "tests" in file.parts:
+            continue
+        try:
+            tree = ast.parse(read_complete_file(root, str(file)))
+        except (ValueError, OSError, SyntaxError):
+            continue
+
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                if (
+                    isinstance(decorator, ast.Call)
+                    and decorator.args
+                    and isinstance(decorator.args[0], ast.Constant)
+                    and isinstance(decorator.args[0].value, str)
+                    and decorator.args[0].value.lower() in paths
+                ):
+                    handlers.append((str(file), node.name))
+    return handlers
+
 def build_code_context(root: str, question: str) -> str:
     results = search_project_code(root, question, max_results=8)
 
@@ -548,7 +579,7 @@ def build_code_context(root: str, question: str) -> str:
         if isinstance(item, dict)
         for function_name in item.get("matched_functions", [])
     ]
-
+    exact_matches = find_route_handlers(root, question) + exact_matches
     # 1. Extract functions matched by name.
     for file_path, function_name in exact_matches:
         extracted = extract_function_source(

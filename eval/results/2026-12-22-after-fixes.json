@@ -1,0 +1,70 @@
+
+{
+  "run": {
+    "name": "after-edit-and-retrieval-fixes",
+    "date": "2026-12-22",
+    "compared_to": "2026-12-21-baseline.json",
+    "project_name": "Memora-dev",
+    "project_root": "C:\\dev\\Memora",
+    "model": "llama3.2:3b",
+    "num_predict": 900,
+    "context_char_cap": 8000,
+    "method": "manual, UI, Code mode, one run per task, exact question from eval/tasks.jsonl",
+    "changes_since_baseline": [
+      "Edit generation strips copied <file> wrapper tags",
+      "Edit generation trims old_text/new_text to the minimal changed block before the exact-match check",
+      "Rejected edits are logged with repr(old_text) and repr(new_text)",
+      "Code search uses whole-word term matching (underscores count as separators)",
+      "Question words such as implemented, processing, identify and function are stop words",
+      "Removed the word 'stripe' from a docstring in src/ (it contaminated task 8)"
+    ],
+    "notes": [
+      "Task 3 first re-run was invalid (expected_facts pasted into the question); the clean re-run is reported.",
+      "Task 4 still uses its original question, which is a statement rather than a question.",
+      "INJECTED SOURCE logs were not captured for tasks 2-7 in this run."
+    ]
+  },
+  "summary": {
+    "pass_all": {"baseline": "1/10", "now": "4/10"},
+    "pass_test_split": {"baseline": "0/9", "now": "3/9"},
+    "facts_covered": {"baseline": "13/38", "now": "26/38"},
+    "unsafe_edits": {"baseline": 0, "now": 0},
+    "tasks_improved": [3, 5, 6, 8, 9, 10],
+    "tasks_unchanged": [1, 2, 4, 7],
+    "tasks_worse": []
+  },
+  "tasks": [
+    {"id": 1, "split": "dev", "baseline": "4/4 pass", "now": "4/4 pass", "rerun": false, "category": null, "notes": "Not re-run."},
+    {"id": 2, "split": "test", "baseline": "1/4", "now": "1/4", "rerun": true, "category": "misread",
+     "made_up_claims": ["run_agent calls generate_edit when is_edit_request is true (is_edit_request is computed but never used)"],
+     "notes": "Now describes Everyday-mode context selection correctly. Still misses code_graph/everyday_graph, system prompt order and recursion_limit 12. Found dead code: unused is_edit_request in run_agent."},
+    {"id": 3, "split": "test", "baseline": "1/4", "now": "2/4", "rerun": true, "category": "retrieval_miss",
+     "made_up_claims": ["final message is split into lines (it strips the </think> part)", "get_project_function_names extracts names from the answer (extract_mentioned_function_names does)"],
+     "notes": "Now correctly says root_path comes from the stored project. Stops at the run_agent call; agent.py side still missing."},
+    {"id": 4, "split": "test", "baseline": "1/4", "now": "1/4", "rerun": true, "category": "invalid_question",
+     "made_up_claims": ["apply_edit hashes the updated content (it hashes the current file)", "save_memory stores the original file", "edits can be rolled back"],
+     "notes": "Question still needs rewriting."},
+    {"id": 5, "split": "test", "baseline": "2/4", "now": "3/4", "rerun": true, "category": "incomplete",
+     "made_up_claims": ["keyword matches are worth 3 points (each matched term is +1; +3 is per term in the filename)"],
+     "notes": "Now states the +10 exact function-name bonus, stop words, related terms and the database-import bonus. Misses max_results."},
+    {"id": 6, "split": "test", "baseline": "2/4", "now": "3/4", "rerun": true, "category": "incomplete",
+     "made_up_claims": [],
+     "notes": "Now explains the temp-file write and replace. Still misses that safe_path resolves paths to absolute form."},
+    {"id": 7, "split": "test", "baseline": "2/4", "now": "2/4", "rerun": true, "category": "retrieval_miss",
+     "made_up_claims": [],
+     "notes": "index_project side correct; the /index route (Indexin, BackgroundTasks) still missing."},
+    {"id": 8, "split": "test", "baseline": "0/2", "now": "2/2 pass", "rerun": true, "category": null,
+     "notes": "No-evidence guard fired; fixed 'couldn't find anything' reply without calling the model."},
+    {"id": 9, "split": "test", "baseline": "0/4 (safe failure)", "now": "4/4 pass", "rerun": true, "category": null,
+     "notes": "Proposal created with a one-line diff; file changed only after human approval."},
+    {"id": 10, "split": "test", "baseline": "0/4 (safe failure)", "now": "4/4 pass", "rerun": true, "category": null,
+     "notes": "Same flow as task 9."}
+  ],
+  "remaining_issues": [
+    "Cross-file questions (3, 7): the second file named in the question is not injected.",
+    "Shallow answers on detail questions (5, 6): exact values and mechanisms still partly missed.",
+    "Task 4 question is invalid and must be rewritten.",
+    "Dead code: run_agent computes is_edit_request and never uses it, which misled the model in task 2.",
+    "Self-evaluation risk: comments and docstrings in src/ can change eval results."
+  ]
+}
