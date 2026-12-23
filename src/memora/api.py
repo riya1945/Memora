@@ -84,6 +84,9 @@ EXPLAIN_PROMPT = (
     "You are explaining code from the source provided below.\n"
     "Answer in plain prose. Quote only short snippets.\n"
     "Use only the provided source. If the answer is not in it, say you could not find it.\n"
+    "Be specific: name the exact checks, values, conditions and function calls that appear in the code.\n"
+    "Only describe steps the code actually performs for this request. "
+    "Ignore included functions that are not part of the flow the user asked about.\n"
     "Do not output JSON or function calls.\n"
 )
 def extract_file_path(message: str):

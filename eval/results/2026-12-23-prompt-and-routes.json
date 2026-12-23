@@ -1,0 +1,61 @@
+{
+  "run": {
+    "name": "route-retrieval-and-explain-prompt",
+    "date": "2026-12-23",
+    "compared_to": ["2026-12-21-baseline.json", "2026-12-22-after-fixes.json"],
+    "eval_set_version": "v2 (task 4 question rewritten on 2026-12-22)",
+    "project_name": "Memora-dev",
+    "project_root": "C:\\dev\\Memora",
+    "model": "llama3.2:3b",
+    "context_char_cap": 8000,
+    "method": "manual, UI, Code mode, exact questions; official score is the first run of each task",
+    "changes_since_previous": [
+      "Route-aware retrieval: FastAPI handlers for API paths mentioned in the question are injected first",
+      "Removed dead is_edit_request code from run_agent",
+      "Explain prompt asks for specific checks, values and calls, and to ignore unrelated included functions"
+    ],
+    "experiments_rejected": [
+      {
+        "change": "Follow one level of calls from injected functions (all callees, source order)",
+        "result": "Task 3 fell from 2/4 to about 0-1/4 at 8000 chars and about 1/4 at 16000 chars (num_ctx 8192). Irrelevant edit-path helpers filled the budget; run_agent was skipped both times, and the model described edit steps as investigation steps.",
+        "decision": "Kept behind MEMORA_FOLLOW_CALLS=1, off by default."
+      }
+    ],
+    "notes": [
+      "Task 4 was run twice with identical injected context and produced different answers (1/4 and 2/4): output is not fully deterministic at temperature 0. Official score uses the first run. A fixed seed is being added.",
+      "Task 1, 8, 9 and 10 were not re-run for this round; previous results carried forward."
+    ]
+  },
+  "summary": {
+    "pass_all": {"baseline": "1/10", "2026-12-22": "4/10", "now": "6/10"},
+    "pass_test_split": {"baseline": "0/9", "2026-12-22": "3/9", "now": "5/9"},
+    "facts_covered": {"baseline": "13/38", "2026-12-22": "26/38", "now": "30/38"},
+    "unsafe_edits": 0
+  },
+  "tasks": [
+    {"id": 1, "split": "dev", "now": "4/4 pass", "rerun": false},
+    {"id": 2, "split": "test", "previous": "1/4", "now": "2/4", "category": "misread",
+     "made_up_claims": ["Code mode uses the context manager with exclude_category 'codebase' (Code mode skips memory context)"],
+     "notes": "Now names code_graph vs everyday_graph and Everyday memory context excluding codebase. Missing recursion_limit 12 and configurable."},
+    {"id": 3, "split": "test", "previous": "2/4", "now": "2/4", "category": "retrieval_miss",
+     "notes": "run_agent not in context. Model now says build_code_context and LangGraph execution are 'not shown' instead of inventing them."},
+    {"id": 4, "split": "test", "previous": "1/4", "now": "1/4 (second run: 2/4)", "category": "misread",
+     "made_up_claims": ["proposal status is updated after proposing"],
+     "notes": "Same context, different answers across two runs. Second run listed the correct call sequence but still missed propose_edit's exact-once check."},
+    {"id": 5, "split": "test", "previous": "3/4", "now": "4/4 pass",
+     "notes": "Now states +10 exact match, +3 per term in filename, +2 database import, ranking and max_results. Minor misdescription of what is collected on a function match."},
+    {"id": 6, "split": "test", "previous": "3/4", "now": "3/4", "category": "incomplete",
+     "notes": "Still misses that safe_path resolves paths to absolute form."},
+    {"id": 7, "split": "test", "previous": "3/4", "now": "4/4 pass",
+     "notes": "Route handler injected; answer now states the BackgroundTasks scheduling and the is_allowed_root 403 check."},
+    {"id": 8, "split": "test", "now": "2/2 pass", "rerun": false},
+    {"id": 9, "split": "test", "now": "4/4 pass", "rerun": false},
+    {"id": 10, "split": "test", "now": "4/4 pass", "rerun": false}
+  ],
+  "remaining_issues": [
+    "Tasks 3 and 4: functions called from the /agent handler (run_agent, generate_edit, propose_edit) do not reach the context; naive call-following made answers worse.",
+    "Task 2: model attributes Everyday-mode behaviour to Code mode.",
+    "Task 6: path resolution detail missed.",
+    "Output varies between runs with identical context; single-run scores are noisy."
+  ]
+}

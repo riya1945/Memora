@@ -1,0 +1,24 @@
+{
+  "run": {
+    "name": "call-following-experiment",
+    "date": "2026-12-23",
+    "compared_to": "2026-12-22-after-fixes.json",
+    "model": "llama3.2:3b",
+    "num_ctx": 8192,
+    "task": 3,
+    "method": "manual, one run per variant; scores are approximate"
+  },
+  "variants": [
+    {"name": "route handler only", "follow_calls": false, "context_char_cap": 8000, "score": "2/4"},
+    {"name": "run A", "follow_calls": true, "context_char_cap": 8000, "score": "~0-1/4"},
+    {"name": "run B", "follow_calls": true, "context_char_cap": 16000, "score": "~1/4",
+     "skipped": "run_agent needs 1983 chars, 1474 left; build_code_context (6205 chars) is called earlier and was injected instead",
+     "made_up_claims": [
+       "is_edit_intent returning false leads to an error (a non-edit request is the normal path)",
+       "needs_tools returning true leads to an error",
+       "edit-path steps (read file for edit, validate edit scope) described as investigation steps"
+     ]}
+  ],
+  "conclusion": "Call-following (all callees, source order) reduced task 3 from 2/4 to ~1/4 at 8000 and 16000 chars; irrelevant callees led the model to describe the edit path as investigation steps. Disabled by default.",
+  "reproduce": "Set MEMORA_FOLLOW_CALLS=1 and MEMORA_CODE_CONTEXT_CHARS=8000 or 16000."
+}

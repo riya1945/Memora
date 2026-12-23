@@ -8,6 +8,7 @@ import difflib
 import subprocess
 from dotenv import load_dotenv
 import hashlib
+import textwrap
 
 load_dotenv()
 
@@ -344,6 +345,19 @@ def _contains_term(text: str, term: str) -> bool:
     pattern = rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])"
     return re.search(pattern, text) is not None
 
+_RELEVANCE_IGNORE = {"what", "when", "does", "this", "that", "with", "from",
+                     "into", "then", "explain", "trace", "happens", "main", "steps"}
+
+
+def _relevance(source: str, question: str) -> int:
+    """How many distinct question words appear as whole words in the source."""
+    words = {
+        w for w in re.findall(r"[a-z_]{4,}", question.lower())
+        if w not in _RELEVANCE_IGNORE
+    }
+    text = source.lower()
+    return sum(_contains_term(text, w) for w in words)
+
 def search_project_code(root: str, query: str, max_results: int = 5):
     if not isinstance(query, str) or not query.strip():
         return "The query should not be empty."
@@ -556,6 +570,47 @@ def find_route_handlers(root: str, question: str) -> list[tuple[str, str]]:
                     handlers.append((str(file), node.name))
     return handlers
 
+
+def _called_function_names(source: str, project_functions: set[str]) -> list[str]:
+    """Project functions called in `source`, in the order they appear."""
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        return []
+
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            name = func.id                      # run_agent(...)
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            name = func.value.id                # propose_edit.invoke(...)
+        else:
+            continue
+        if name in project_functions:
+            calls.append((node.lineno, name))
+
+    return list(dict.fromkeys(name for _, name in sorted(calls)))
+
+
+def _find_function_files(root: str, names: list[str]) -> list[tuple[str, str]]:
+    """Find which file defines each function name, keeping the given order."""
+    wanted = set(names)
+    found = {}
+    for file in list_source_files(root):
+        if file.name in SKIP_FILES or "context.py" in file.parts or "tests" in file.parts:
+            continue
+        try:
+            tree = ast.parse(read_complete_file(root, str(file)))
+        except (ValueError, OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted:
+                found.setdefault(node.name, (str(file), node.name))
+    return [found[name] for name in names if name in found]
+
 def build_code_context(root: str, question: str) -> str:
     results = search_project_code(root, question, max_results=8)
 
@@ -568,7 +623,7 @@ def build_code_context(root: str, question: str) -> str:
     print("SEARCHED FILES:", relevant_files, flush=True)
 
     file_contents = []
-    remaining_chars = 8000
+    remaining_chars = int(os.getenv("MEMORA_CODE_CONTEXT_CHARS","8000"))
     max_files = 2
     injected_function_files = set()
     extracted_ranges = set()
@@ -580,6 +635,7 @@ def build_code_context(root: str, question: str) -> str:
         for function_name in item.get("matched_functions", [])
     ]
     exact_matches = find_route_handlers(root, question) + exact_matches
+    step1_sources = []
     # 1. Extract functions matched by name.
     for file_path, function_name in exact_matches:
         extracted = extract_function_source(
@@ -608,8 +664,49 @@ def build_code_context(root: str, question: str) -> str:
 
             remaining_chars -= len(section)
             file_contents.append(section)
+            step1_sources.append(function["actual_source_code"])
             extracted_ranges.add(key)
             injected_function_files.add(file_path)
+
+    # 1b. Follow one level of calls (experimental, off by default: it made
+    # answers worse, see eval/results/2026-12-23-call-following.json)
+    if os.getenv("MEMORA_FOLLOW_CALLS") == "1":
+        project_functions = get_project_function_names(root)
+        already_named = {name for _, name in exact_matches}
+        called = []
+        for source in step1_sources:
+            for name in _called_function_names(source, project_functions):
+                if name not in already_named and name not in called:
+                    called.append(name)
+
+                candidates = []
+        for file_path, function_name in _find_function_files(root, called):
+            for function in extract_function_source(root, file_path, function_name=function_name):
+                score = _relevance(function["actual_source_code"], question)
+                if score > 0:
+                    candidates.append((score, file_path, function_name, function))
+
+        candidates.sort(key=lambda c: c[0], reverse=True)
+        added = 0
+        for score, file_path, function_name, function in candidates:
+            if added >= 2:
+                break
+            key = (file_path, function["start"], function["end"])
+            if key in extracted_ranges:
+                continue
+            section = (
+                f"\n--- FUNCTION: {file_path} | {function_name} (called, relevance {score}) ---\n"
+                f"{function['actual_source_code']}\n"
+            )
+            if len(section) > remaining_chars:
+                print(f"SKIPPED (budget): {function_name} needs {len(section)}, "
+                      f"{remaining_chars} left", flush=True)
+                continue
+            remaining_chars -= len(section)
+            file_contents.append(section)
+            extracted_ranges.add(key)
+            injected_function_files.add(file_path)
+            added += 1
 
     # 2. Extract enclosing functions using matching line numbers.
     for item in results:

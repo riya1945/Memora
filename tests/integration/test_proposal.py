@@ -1,12 +1,15 @@
-from memora.memory.store import MemoryStore
 import os
+
 import pytest
 
-if not (os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_KEY")):
-    pytest.skip("Supabase credentials not set; skipping integration tests",
+if os.getenv("MEMORA_RUN_INTEGRATION") != "1":
+    pytest.skip("Set MEMORA_RUN_INTEGRATION=1 to run integration tests",
                 allow_module_level=True)
-    
+
+from memora.memory.store import MemoryStore
+
 store = MemoryStore(use_supabase=True)
+
 
 project_id = "e1d9044d-593d-45b4-9028-15ebecb20663"
 

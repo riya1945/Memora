@@ -56,7 +56,8 @@ llm_config = {
     "model": os.getenv("MEMORA_LLM_MODEL", "qwen3:4b"),
     "temperature": 0,
     "num_ctx": int(os.getenv("MEMORA_NUM_CTX", "4096")),
-    "num_predict":900
+    "num_predict":900,
+    "seed":42
 }
 
 if reasoning_setting:
