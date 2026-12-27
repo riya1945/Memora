@@ -135,6 +135,7 @@ def agent(body: AgentIn):
     system_prompt = None
     text = body.message
     no_evidence = False
+    created_proposal = None
 
     is_edit_request = is_edit_intent(body.message, body.mode)
 
@@ -215,6 +216,13 @@ def agent(body: AgentIn):
 
         if isinstance(proposal_result, dict) and proposal_result.get("error"):
             raise HTTPException(status_code=400, detail=proposal_result["error"])
+        created_proposal = {
+            "id": proposal_result["proposal_id"],
+            "user_path": user_path,
+            "diff": proposal_result.get("diff", ""),
+            "status": proposal_result.get("status", "pending"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
 
         message = (
             "I've prepared an edit proposal. "
@@ -272,7 +280,11 @@ def agent(body: AgentIn):
 
     proposals = []
 
-    if body.mode == "code":
+
+
+    if created_proposal is not None:
+        proposals = [created_proposal]
+    elif body.mode == "code":
         proposals = get_service().store.list_pending_proposals(
             body.project_id,
             created_after=request_started_at,

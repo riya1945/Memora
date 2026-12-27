@@ -63,8 +63,30 @@ llm_config = {
 if reasoning_setting:
     llm_config["reasoning"] = reasoning_setting == "true"
 
-llm = ChatOllama(**llm_config)
-print("REASONING:", repr(llm.reasoning), type(llm.reasoning))
+def build_llm():
+    provider = os.getenv("MEMORA_LLM_PROVIDER", "ollama").lower()
+
+    if provider == "ollama":
+        return ChatOllama(**llm_config)
+
+    if provider == "groq":
+        from langchain_groq import ChatGroq
+        return ChatGroq(
+            model=os.environ["MEMORA_LLM_MODEL"],
+            temperature=0,
+            max_tokens=900,
+        )
+
+    raise ValueError("MEMORA_LLM_PROVIDER must be 'ollama' or 'groq'")
+
+
+llm = build_llm()
+
+print(
+    f"LLM provider={os.getenv('MEMORA_LLM_PROVIDER', 'ollama')} "
+    f"model={os.getenv('MEMORA_LLM_MODEL', llm_config['model'])}",
+    flush=True,
+)
 
 everyday_tools = [
     search_memory,
@@ -283,7 +305,7 @@ def generate_edit(user_request: str, file_content: str):
 
     edit_llm = (
         llm.model_copy(update={"reasoning": False})
-        if hasattr(llm, "model_copy")
+        if isinstance(llm, ChatOllama)
         else llm
     )
 

@@ -1,6 +1,6 @@
-def sum_values(a, b):
+def add_values(a, b):
     return a + b
 
 
 def multiply_values(a, b):
-    return a * b * 2
+    return a * b
