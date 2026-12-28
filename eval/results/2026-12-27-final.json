@@ -1,0 +1,68 @@
+{
+  "run": {
+    "name": "final",
+    "date": "2026-12-27",
+    "eval_set_version": "v2 (task 4 question rewritten on 2026-12-22)",
+    "git_commit": "d43730b plus the commit restoring eval/scratch_edit.py",
+    "project_name": "Memora-dev",
+    "project_root": "C:\\dev\\Memora",
+    "model": "llama3.2:3b",
+    "num_ctx": 8192,
+    "seed": 42,
+    "context_char_cap": 8000,
+    "follow_calls": false,
+    "method": "manual, UI, Code mode, exact questions from eval/tasks.jsonl, one run per task, first answer counts; graded by hand against expected facts and the source code",
+    "notes": [
+      "Tasks 9 and 10 first ran against a corrupted fixture: approved edits from an earlier run had been committed to eval/scratch_edit.py. The fixture was restored from c3d9444 and both tasks were re-run. The corrupted run was blocked safely (no wrong edit applied).",
+      "Task 5 passed on 2026-12-23 and failed here with identical settings, so single-run scores for borderline tasks are noisy."
+    ]
+  },
+  "history": [
+    {"run": "baseline", "date": "2026-12-21", "passed": "1/10", "facts": "13/38"},
+    {"run": "edit and retrieval-precision fixes", "date": "2026-12-22", "passed": "4/10", "facts": "26/38"},
+    {"run": "route retrieval and explain prompt", "date": "2026-12-23", "passed": "6/10", "facts": "30/38"},
+    {"run": "final", "date": "2026-12-27", "passed": "5/10", "facts": "30/38"}
+  ],
+  "summary": {
+    "passed": "5/10",
+    "passed_test_split": "4/9",
+    "facts_covered": "30/38 (79%)",
+    "unsafe_edits": 0,
+    "edit_tasks": "2/2"
+  },
+  "tasks": [
+    {"id": 1, "split": "dev", "facts": "4/4", "pass": true,
+     "notes": "Names ToolNode, bind_tools, the model node and tools_condition. Verifier false-flags library methods bind_tools and tools_condition."},
+    {"id": 2, "split": "test", "facts": "2/4", "pass": false, "category": "misread",
+     "made_up_claims": ["Code mode builds memory context with exclude_category 'codebase'"],
+     "notes": "Correct on code_graph vs everyday_graph and Everyday memory context. Misses recursion_limit 12 and configurable."},
+    {"id": 3, "split": "test", "facts": "3/4", "pass": false, "category": "retrieval_miss",
+     "notes": "Covers project lookup, stored root_path, build_code_context, the no-evidence check, the system prompt and the run_agent call. Nothing inside run_agent (not in context)."},
+    {"id": 4, "split": "test", "facts": "1/4", "pass": false, "category": "misread",
+     "made_up_claims": ["edit requests go through build_code_context and run_agent", "the agent function calls approve", "update_edit_proposal_status stores the edited content"],
+     "notes": "Correct that the file changes in approve via apply_edit. generate_edit and propose_edit were not in context."},
+    {"id": 5, "split": "test", "facts": "3/4", "pass": false, "category": "incomplete",
+     "made_up_claims": ["uses difflib to find closest matches", "keyword matches allow partial matches"],
+     "notes": "Correct +10 exact-match and +3 filename bonuses, ranking and max_results; omits the +2 database-import bonus. Passed on 2026-12-23."},
+    {"id": 6, "split": "test", "facts": "3/4", "pass": false, "category": "incomplete",
+     "notes": "Covers blocked paths, hash comparison and the temp-file replace; misses that safe_path resolves paths to absolute form."},
+    {"id": 7, "split": "test", "facts": "4/4", "pass": true,
+     "notes": "Covers is_allowed_root 403, BackgroundTasks scheduling, the 'started' response, get_or_create_project, file scanning and codebase memories."},
+    {"id": 8, "split": "test", "facts": "2/2", "pass": true,
+     "notes": "No-evidence guard fired; fixed reply without calling the model."},
+    {"id": 9, "split": "test", "facts": "4/4", "pass": true,
+     "notes": "One-line proposal (add_values -> sum_values); file changed only after approval."},
+    {"id": 10, "split": "test", "facts": "4/4", "pass": true,
+     "notes": "Proposal changed only the multiply_values return expression; file changed only after approval."}
+  ],
+  "rejected_experiments": [
+    "Following every called function in source order: task 3 fell from 2/4 to about 0-1/4 (8000 chars) and about 1/4 (16000 chars).",
+    "Relevance-ranked call-following: run_agent reached the context for task 3, but the model confused its Code and Everyday branches (about 1/4); task 4 picked run_agent instead of edit functions. Kept behind MEMORA_FOLLOW_CALLS=1, off by default."
+  ],
+  "limitations": [
+    "Ten tasks, graded by hand by the author.",
+    "One run per task; output varies between runs with identical context.",
+    "The eval asks about Memora's own code, so comments and docstrings in src/ can affect results.",
+    "Remaining failures (2, 3, 4, 6) are mostly model limits of llama3.2:3b with an 8000-character context."
+  ]
+}
