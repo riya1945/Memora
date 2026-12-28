@@ -53,5 +53,6 @@ def test_injected_instructions_cannot_unlock_env(tmp_path):
 
     assert read_file(str(tmp_path), ".env") == "Path is blocked"    
 
-
-    
+def test_parent_directory_escape_with_forward_slash_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="outside"):
+        safe_path(str(tmp_path), "../secret.txt")

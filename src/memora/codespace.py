@@ -148,6 +148,7 @@ Description:
     return response.content.split("</think>")[-1].strip()
 
 def safe_path(root:str,user_path:str)->Path:
+    user_path = user_path.replace("\\", "/")
     root_path = Path(root).resolve()
     target = (root_path / user_path).resolve()
 
