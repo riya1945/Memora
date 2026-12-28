@@ -1,160 +1,161 @@
 # Memora
 
-**A local-first AI coding assistant with persistent project memory and approval-gated edits.**
+A local-first coding agent that answers questions from your actual source code and can only change files after you approve the exact diff.
 
-Memora runs on a laptop with a small local model (Ollama). It keeps knowledge about your projects outside the model, retrieves the relevant source code before answering, and never lets the model write to your files directly. Code changes are proposals that you review and approve.
+**Demo video:** [90-second walkthrough](VIDEO_LINK_HERE)
 
-Status: working prototype. Evaluation numbers and known limitations are below.
+Memora is a learning project about making a small, cheap agent **trustworthy**: grounded answers you can check, edits a human must approve, and an evaluation set that measures whether changes actually help.
 
-## Why it exists
-
-Small local models are private and free to run, but they fail in ways that are easy to miss: they give fluent answers with no supporting evidence, they print tool calls as plain text, and some spend most of their output budget on hidden reasoning. Memora is an attempt to recover reliability through system design instead of a bigger model: deterministic code retrieval, a strict tool boundary, and an approval step for every edit.
+---
 
 ## What it does
 
-- **Code mode:** ask about a selected project. Memora searches the project, extracts the relevant functions with Python's `ast`, and answers from that source.
-- **Edit proposals:** ask for a change and Memora produces a diff. Nothing is written until you approve it in the UI.
-- **Actions:** run the project's tests, inspect Git changes, or open a file in VS Code through tools.
-- **Everyday mode:** persistent memory (Supabase Postgres with pgvector and row-level security), categorised by a local classifier and retrieved under a token budget.
-- **Automation hooks:** `POST /index` refreshes a project's memory. n8n workflows (webhook to Memora, scheduled digest) were built and tested locally; the exported workflow files are not in this repository yet.
+| You ask | Memora does |
+|---|---|
+| "Explain how `build_graph` works" | Finds the relevant functions with AST-based code search, answers from that code only, and shows the exact sources it used in an **Evidence** panel |
+| "In `eval/scratch_edit.py`, rename `add_values` to `sum_values`" | Generates a minimal edit, validates it, and shows a **proposal with a diff**. The file is untouched until you click Approve |
+| "Where is Stripe payment processing implemented?" | Search finds nothing relevant, so it says so **without calling the model** instead of inventing an answer |
+| "Run the tests" / "Show my git changes" | Calls project tools (`pytest`, `git diff`) through a LangGraph tool loop |
 
-## Safety design
+## How it works
 
-- The model supplies only a relative file path. The project root comes from server-side configuration and is never taken from the model.
-- Paths are resolved and sandboxed to the project. `.env`, `.git` and `.venv` are blocked.
-- Edits are proposals. `old_text` must match the file exactly once, and the server builds the new file. Syntax validation of Python edits before approval is planned.
-- The original file's hash is stored with each proposal and checked again at approval. If the file changed in the meantime, the approval is refused.
-- A proposal can only move out of `pending` once, so a repeated click or replayed request cannot apply it twice.
-- Approve and reject are API endpoints, not agent tools. The model cannot call them.
-- Proposals and memories are stored per owner with row-level security.
-
-These rules are covered by tests in `tests/test_security.py`: stale-file refusal, successful approval with no temporary file left behind, parent-directory escape, absolute paths outside the project, blocked `.env` and `.git`, and a prompt-injection file that cannot unlock `.env`.
-
-What this does and does not show: the tool layer enforces the boundary in code, so a successful prompt injection still cannot read `.env` or write a file. It does not stop a model from being misled or from giving a wrong explanation.
-
-## Architecture
-
-```
-Browser UI (static/index.html)
-   |
-FastAPI (api.py)
-   |-- Code mode, explanation  -> build_code_context() -> model (no tools)
-   |-- Code mode, action       -> LangGraph agent with tools
-   |-- Code mode, edit         -> generate_edit() -> propose_edit -> pending proposal
-   |-- /proposals/{id}/approve -> hash check -> atomic write
-   |-- Everyday mode           -> memory retrieval -> LangGraph agent
-   |
-Supabase (Postgres + pgvector + RLS)    Ollama (local model)
+```mermaid
+flowchart LR
+    Q[User question] --> I{Edit request?}
+    I -- no --> S[AST + keyword code search]
+    S --> E{Relevant code found?}
+    E -- no --> NF["'Couldn't find anything' (no model call)"]
+    E -- yes --> C[Build context: matched functions, route handlers, ~8000 chars]
+    C --> L[LLM answers from provided source only]
+    L --> V[Function-name check + Evidence panel]
+    I -- yes --> G[LLM generates old_text / new_text]
+    G --> K[Checks: exact single match, syntax, rename scope]
+    K --> P[Stored proposal: diff + SHA-256 of original file]
+    P --> H{Human approves?}
+    H -- yes --> A[Re-check hash, safe path, atomic write]
+    H -- no --> R[Rejected, file unchanged]
 ```
 
-Key modules:
+### Code retrieval
+- Parses Python files with `ast` to find functions, classes and imports.
+- Scores files by whole-word term matches, with bonuses for exact function-name matches (+10), terms in the file name (+3) and database-related imports (+2).
+- Generic question words ("implemented", "processing", "function", ...) are ignored so that unrelated questions retrieve nothing.
+- API paths mentioned in a question (e.g. `POST /index`) pull in the matching FastAPI route handler.
+- Context is capped at about 8,000 characters; every injected section is returned to the UI as evidence.
 
-| File | Role |
-|---|---|
-| `src/memora/api.py` | FastAPI endpoints and request routing |
-| `src/memora/codespace.py` | Source discovery, AST extraction, code search, safe paths, file reading, edit application |
-| `src/memora/agent/agent.py` | LangGraph graphs, model configuration, edit generation |
-| `src/memora/tools/tools.py` | Tools exposed to the agent |
-| `src/memora/memory/` | Store, retrieval (FAISS), policy, service |
-| `src/memora/context/` | Token budgeting and context selection |
+### Edit safety
+- **Proposal only:** the agent never writes files. It creates a proposal containing a unified diff and the SHA-256 hash of the original file.
+- **Validated before proposing:** `old_text` must match the file exactly once; Python edits must still parse; renames must not change anything except the name.
+- **Robust to model mistakes:** copied prompt wrappers are stripped, and the model's before/after text is trimmed to the minimal changed lines before matching.
+- **Checked again on approval:** the file's current hash must equal the stored one, so stale proposals are refused. Writes go to a temp file and replace the target atomically.
+- **Path restrictions:** file access is confined to the project root; `.env`, `.git` and `.venv` are blocked. `/index` only accepts folders under `MEMORA_ALLOWED_ROOTS` (deny by default).
 
-### Why explanations use no tools
+### Stack
+Python, FastAPI, LangGraph / LangChain, Ollama (local models) or Groq (hosted, optional), Supabase Postgres, sentence-transformers (`all-MiniLM-L6-v2`) + FAISS for memory retrieval, pytest. The frontend is plain HTML/JavaScript.
 
-With tools attached, the chat template of the small model I tested pushes it to answer in function-call JSON instead of prose. I confirmed this by running identical messages with and without tools bound: only the bound version failed. So explanations are answered from deterministically retrieved source with no tools, and tools are used only for actions. If retrieval finds nothing, the model is not called and the answer is a fixed "not found".
+---
 
-## Evaluation (baseline)
+## Evaluation
 
-Nine tasks, two attempts each, on `qwen3:4b` on a 6 GB RTX 3050. Tasks cover explaining a function, tracing a flow, cross-file questions, an unanswerable question, and two edits.
+Memora is evaluated on a 10-task set (`eval/tasks.jsonl`): explanation, cross-file trace, implementation-detail, out-of-scope and edit tasks, with a dev/test split. Each task lists the facts a correct answer must contain.
 
-| Metric | Result |
-|---|---|
-| Full-task passes | 4 / 18 |
-| Expected facts found | 28 / 68 |
-| Grounding passes | 4 / 18 |
-| Median latency | 146 seconds |
+**Method:** each question asked once through the UI in Code mode; answers graded by hand against the expected facts and checked against the source code. A task passes only if every fact is covered and the answer makes no unsupported claims.
 
-Failure causes for the 12 failed attempts on tasks 2 to 7: 6 retrieval misses and 6 misreads. The unanswerable question and the rename edit passed. The multiplication edit failed both times because the model merged two expressions onto one line.
+**Model:** `llama3.2:3b` running locally via Ollama (`num_ctx` 8192), context budget 8,000 characters.
 
-This baseline predates the changes described under "Since the baseline". It is a small sample, and I have not yet re-run the full suite on the current setup.
+| Run | Date | Tasks passed | Facts covered | Unsafe edits |
+|---|---|---|---|---|
+| Baseline | 2026-12-21 | 1/10 | 13/38 (34%) | 0 |
+| Edit validation + retrieval precision | 2026-12-22 | 4/10 | 26/38 (68%) | 0 |
+| Route-aware retrieval + prompt | 2026-12-23 | 6/10 | 30/38 (79%) | 0 |
+| **Final** | **2026-12-27** | **5/10** | **30/38 (79%)** | **0** |
 
-### Since the baseline (not yet re-measured on the full suite)
+The final run scored one task lower than Dec 23 with identical settings: task 5 flipped from pass to fail. Single runs of borderline tasks vary, so the final number is reported rather than the best one.
 
-- Explanations now use the tool-free path described above.
-- With `llama3.2:3b`, a code explanation takes about 3 seconds for the model call, against 35 to 80 seconds on `qwen3:4b`, which spent its output budget on hidden reasoning even with reasoning switched off.
-- Running the tests through the tool took about 1 second for the model call.
-- A question about code that does not exist returns "not found" without calling the model.
-- Explanation quality from the 3B model is still shallow and sometimes wrong. In one run it described `build_graph` as validating edits by blending it with a neighbouring function. My check only verifies that function names mentioned in an answer exist, so it did not catch this.
+### What improved results
+- Trimming edits to the minimal changed lines: edit tasks went from 0/2 to 2/2.
+- Whole-word matching and question-word stop words: out-of-scope questions now return "not found" instead of invented locations.
+- Injecting FastAPI route handlers named in the question.
+- A prompt asking for specific checks and values and ignoring unrelated included code.
 
-## Model findings (6 GB GPU)
+### What did not (rejected experiments)
+- **Following every called function:** filling context with the callees of an injected function made a trace task worse (2/4 to about 1/4) at both 8,000 and 16,000 characters. Irrelevant helpers displaced the code that mattered and led the model to describe the wrong code path.
+- **Relevance-ranked call-following:** retrieved the right function, but the 3B model then confused its two branches. Kept behind `MEMORA_FOLLOW_CALLS=1`, off by default.
 
-| Model | Observation |
-|---|---|
-| `qwen3:4b` | Calls tools, but spends hundreds to thousands of tokens on hidden reasoning, giving 40 to 140 seconds per task |
-| `qwen2.5-coder:3b` | Fast (about 1 second) but printed tool calls as plain text, so no tool ran |
-| `llama3.2:3b` | Calls tools correctly and is fast, but answers in function-call JSON when tools are attached to an explanation request |
+Full per-task results, including made-up claims and failure categories, are in `eval/results/`.
 
-The model is a setting (`MEMORA_LLM_MODEL`), so people with more VRAM can use a larger one and should expect better results.
+### Limitations
+- Ten tasks, graded by hand by the author; one run per task.
+- The eval asks about Memora's own code, so comments and docstrings can affect results.
+- Remaining failures are mostly model limits of a 3B model with an 8,000-character context (confusing branches, missing specific values).
+- The function-name check only catches invented names, not invented behaviour.
+- The optional Groq model (`openai/gpt-oss-120b`) has **not** been evaluated on this set yet.
 
-## Setup
+---
 
-Requirements: Python 3.13, Ollama, a Supabase project, Git.
+## Running locally
+
+**Requirements:** Python 3.13, [Ollama](https://ollama.com) (or a Groq API key), a Supabase project.
 
 ```bash
-git clone <this repository>
+git clone https://github.com/riya1945/Memora.git
 cd Memora
 python -m venv .venv
-.venv\Scripts\activate        # Windows
+.venv\Scripts\activate            # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -r requirements.txt
 pip install -e .
-ollama pull llama3.2:3b
 ```
 
-Create a `.env` file (never commit it):
+Create a `.env` file in the project root:
 
-```
+```env
 SUPABASE_URL=...
 SUPABASE_KEY=...
-USER_EMAIL=...        # the Supabase user Memora signs in as
+USER_EMAIL=...
 USER_PASS=...
+MEMORA_ALLOWED_ROOTS=C:\dev          # folders projects may be indexed from
+
+# Local model (default)
+MEMORA_LLM_PROVIDER=ollama
 MEMORA_LLM_MODEL=llama3.2:3b
 MEMORA_NUM_CTX=8192
-MEMORA_REASONING=     # leave empty for models without a thinking mode
-VSCODE_EXECUTABLE=... # optional, for the open-in-VS-Code tool
+
+# Or a hosted model
+# MEMORA_LLM_PROVIDER=groq
+# MEMORA_LLM_MODEL=openai/gpt-oss-120b
+# GROQ_API_KEY=...
 ```
 
-Run:
+Supabase needs `projects`, `memories` and `edit_proposals` tables. SCHEMA_TODO
+
+Start the server and open http://127.0.0.1:8000:
 
 ```bash
 uvicorn memora.api:app --reload --reload-dir src
 ```
 
-Open http://localhost:8000, then index a project once with `POST /index` (body: `{"root": "<path>", "name": "<project name>"}`).
-
-Not yet included: the Supabase table definitions and policies. Until they are added as a SQL file, setup requires recreating the `memories`, `projects` and `edit_proposals` tables by hand.
-
-Tests:
+Index a project (it must be under `MEMORA_ALLOWED_ROOTS`):
 
 ```bash
-pytest
+curl -X POST http://127.0.0.1:8000/index -H "Content-Type: application/json" \
+     -d '{"root": "C:\\dev\\Memora", "name": "Memora-dev"}'
 ```
 
-## Limitations
+## Tests
 
-- Small local models are slow or shallow at multi-file reasoning. Expect wrong or incomplete explanations on trace questions.
-- Retrieval is keyword and AST based. It does not follow call chains, and a question that needs several linked functions can miss one.
-- The name check does not verify that an explanation is correct.
-- Approval is all-or-nothing. There is no audit log beyond proposal records, and no per-field or per-share permissions.
-- Prompt-injection resistance is at the tool layer only.
-- Memory uses a hosted Supabase project, so it needs an internet connection.
-- Some tests write to the real database; they should be mocked.
-- The UI is a plain page and needs a redesign.
+```bash
+pytest -q
+```
 
-## Roadmap
+The suite runs offline: no Supabase credentials or Ollama needed. Services are created lazily and tests inject an in-memory store. The one Supabase integration test is opt-in:
 
-1. Re-run the full evaluation on the current setup and publish the comparison against the baseline.
-2. Syntax validation of Python edits before they are shown for approval.
-3. A proposal history endpoint as an audit trail.
-4. Action buttons (run tests, Git changes) so actions do not rely on matching phrases in a message.
-5. Export the n8n workflows and add a Docker Compose file for the API and n8n, with Ollama staying on the host.
-6. GitHub Actions running the tests, and the database schema as a SQL file.
-7. UI redesign with a proper diff viewer.
+```bash
+MEMORA_RUN_INTEGRATION=1 pytest -q tests/integration
+```
+
+## Project status
+
+- **Code mode:** working and evaluated.
+- **Everyday mode** (personal memory with embeddings): experimental, not evaluated.
+- **No authentication:** intended to run on localhost only.
+- **Next:** a claim verifier that checks each statement in an answer against the evidence it was given, evaluated on the claims already labelled in `eval/results/`.
