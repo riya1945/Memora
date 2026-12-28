@@ -1,5 +1,5 @@
 # Memora
-
+![tests](https://github.com/riya1945/Memora/actions/workflows/tests.yml/badge.svg)
 A local-first coding agent that answers questions from your actual source code and can only change files after you approve the exact diff.
 
 **Demo video:** [90-second walkthrough](VIDEO_LINK_HERE)
