@@ -1,7 +1,7 @@
 from fastapi import FastAPI,BackgroundTasks,HTTPException
 from pydantic import BaseModel
 from memora.tools.tools import get_service, propose_edit
-from memora.codespace import index_project,apply_edit,read_file,extract_function_source,get_project_function_names,build_code_context
+from memora.codespace import index_project,apply_edit,read_file,extract_function_source,get_project_function_names,build_code_context_with_sources
 from memora.agent.agent import (
     run_agent,
     read_file_for_edit,
@@ -136,6 +136,7 @@ def agent(body: AgentIn):
     text = body.message
     no_evidence = False
     created_proposal = None
+    sources = []
 
     is_edit_request = is_edit_intent(body.message, body.mode)
 
@@ -171,7 +172,7 @@ def agent(body: AgentIn):
             )
             text = body.message
         else:
-            search_context = build_code_context(root_path, body.message)
+            search_context, sources = build_code_context_with_sources(root_path, body.message)
             no_evidence = not (
                 "--- FUNCTION:" in search_context or "--- FILE:" in search_context
             )
@@ -230,6 +231,7 @@ def agent(body: AgentIn):
         )
 
     elif no_evidence:
+        sources = []
         message = (
             "I couldn't find anything in this project related to that question, "
             "so I can't answer it from the code."
@@ -304,6 +306,7 @@ def agent(body: AgentIn):
     return {
         "answer": message,
         "proposals": proposal_data,
+        "sources": sources,
         "elapsed": elapsed,
     }
 
@@ -343,7 +346,11 @@ def memories(body:MemoryIn):
 
 @app.get("/health")
 def health():
-    return {"status":"ok"}
+    return {
+        "status": "ok",
+        "provider": os.getenv("MEMORA_LLM_PROVIDER", "ollama"),
+        "model": os.getenv("MEMORA_LLM_MODEL", "qwen3:4b"),
+    }
 
 
 @app.get("/search")

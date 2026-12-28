@@ -611,7 +611,7 @@ def _find_function_files(root: str, names: list[str]) -> list[tuple[str, str]]:
                 found.setdefault(node.name, (str(file), node.name))
     return [found[name] for name in names if name in found]
 
-def build_code_context(root: str, question: str) -> str:
+def build_code_context_with_sources(root: str, question: str) -> tuple[str, list[dict]]:
     results = search_project_code(root, question, max_results=8)
 
     relevant_files = list(dict.fromkeys(
@@ -822,4 +822,24 @@ def build_code_context(root: str, question: str) -> str:
         f"\nRELEVANT FILE CONTENTS:\n{''.join(file_contents)}"
     )
 
-    return search_context
+    sources = [_section_to_source(section) for section in file_contents]
+    return search_context, sources
+
+
+def build_code_context(root: str, question: str) -> str:
+    """Context only (kept for existing callers)."""
+    return build_code_context_with_sources(root, question)[0]
+
+
+def _section_to_source(section: str) -> dict:
+    """Turn '--- FUNCTION: path | label ---\\n<code>' into a dict for the UI."""
+    header, _, code = section.strip("\n").partition("\n")
+    inner = header.strip("- ").strip()           # 'FUNCTION: path | label' or 'FILE: path'
+    kind, _, rest = inner.partition(": ")
+    file_path, _, label = rest.partition(" | ")
+    return {
+        "kind": kind.lower(),                     # 'function' or 'file'
+        "file": file_path.strip().replace("\\", "/"),
+        "label": label.strip() or None,           # function name or 'lines 12-30'
+        "code": code.rstrip(),
+    }

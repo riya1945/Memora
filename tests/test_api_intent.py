@@ -44,8 +44,8 @@ def test_agent_endpoint_routes_negated_investigation_without_editing(tmp_path):
     with (
         patch("memora.api.get_service", return_value=fake_service),
             patch(
-            "memora.api.build_code_context",
-            return_value="--- FUNCTION: src/memora/agent/agent.py | build_graph ---\ndef build_graph(): ...\n",
+            "memora.api.build_code_context_with_sources",
+            return_value=("--- FUNCTION: src/memora/agent/agent.py | build_graph ---\ndef build_graph(): ...\n", []),
         ),
         patch("memora.api.generate_edit") as mock_generate_edit,
         patch(
@@ -113,7 +113,7 @@ def test_agent_endpoint_skips_model_when_nothing_retrieved(tmp_path):
     fake_service.store.list_pending_proposals.return_value = []
     with (
         patch("memora.api.get_service", return_value=fake_service),
-        patch("memora.api.build_code_context", return_value=""),
+        patch("memora.api.build_code_context_with_sources", return_value=("", [])),
         patch("memora.api.run_agent") as mock_run_agent,
     ):
         resp = client.post(
